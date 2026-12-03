@@ -1939,7 +1939,7 @@ var DM_ROWS_BY_DATEKEY_CACHE=null;
 function rowsByDateKeyIndex(){
   if(DM_ROWS_BY_DATEKEY_CACHE)return DM_ROWS_BY_DATEKEY_CACHE;
   var idx={};
-  ((DM.cfg&&DM.cfg.rows)||[]).forEach(function(r){
+  dmBaseRows().forEach(function(r){
     var k=dateKey(r.dateStr);
     if(!k)return;
     (idx[k]=idx[k]||[]).push(r);
@@ -2391,9 +2391,42 @@ function dmSelNote(){
   var names=Object.keys(DM.state.selNames);
   return 'เฉพาะที่เลือก '+n+' ชื่อ'+(n<=4?': '+names.join(', '):'');
 }
+// ===== สวิตช์ "รวมเอกสารก่อน 2569" ในหน้าต่าง AP หลัก (cfg.preRows = ใบก่อนวันเริ่มข้อมูลที่เชื่อถือได้ ที่ปกติถูกซ่อน) =====
+function dmBaseRows(){
+  var c=DM.cfg||{},r=c.rows||[];
+  if(DM.state&&DM.state.incPre&&c.preRows&&c.preRows.length)return r.concat(c.preRows);
+  return r;
+}
+function dmSearchQs(q){return String(q||'').toLowerCase().split(/[,，;；\n]+/).map(function(x){return x.trim();}).filter(Boolean);}
+function dmPreMatches(){
+  var c=DM.cfg||{},st=DM.state||{};
+  if(!c.preRows||!c.preRows.length||st.incPre)return {n:0,sum:0};
+  var qs=dmSearchQs(st.search);if(!qs.length)return {n:0,sum:0};
+  var n=0,sum=0;
+  c.preRows.forEach(function(r){var nm=String(r.name||'').toLowerCase();if(qs.some(function(q){return nm.includes(q);})){n++;sum+=(r.amount||0);}});
+  return {n:n,sum:sum};
+}
+function dmTogglePre(on){
+  DM.state.incPre=!!on;
+  DM_ROWS_BY_DATEKEY_CACHE=null;DM_BATCH_CACHE={};DM_DAYPOOL_CACHE={};
+  dmRender();
+}
+function dmPreBarHtml(filtered){
+  var c=DM.cfg||{},st=DM.state||{};
+  if(!c.preRows||!c.preRows.length)return '';
+  var pn=c.preRows.length,ps=c.preRows.reduce(function(a,r){return a+(r.amount||0);},0);
+  var h='<div style="display:flex;gap:10px;flex-wrap:wrap;align-items:center;margin-bottom:10px;padding:8px 10px;border:1px solid var(--gold2);border-radius:8px;background:rgba(212,168,67,0.07)">';
+  h+='<label style="display:inline-flex;align-items:center;gap:6px;cursor:pointer;font-size:12.5px;color:var(--gold2);font-weight:700"><input type="checkbox" '+(st.incPre?'checked ':'')+'onchange="dmTogglePre(this.checked)">รวมเอกสารก่อน '+DATA_TRUST_START.label+'</label>';
+  h+='<span style="font-size:11.5px;color:var(--text2)">'+pn.toLocaleString()+' ใบ · '+fmtFull(ps)+' บาท</span>';
+  h+='<span style="font-size:11px;color:var(--muted)">ส่วนมากเป็นยอดยกมา/ยอดพักจากระบบเดิม ไม่ใช่หนี้จริง · ใบจริงที่ต้องจ่ายค้นหาชื่อแล้วติ๊กเข้าแผนได้ · '+(st.incPre?'ตัวเลขสรุปด้านบนยังไม่รวมกลุ่มนี้':'ตอนนี้ซ่อนอยู่')+'</span>';
+  var pm=dmPreMatches();
+  if(pm.n>0)h+='<button class="recon-bank-btn active" onclick="dmTogglePre(true)" title="เปิดสวิตช์เพื่อดูใบก่อน 2569 ที่ตรงกับคำค้น">🔎 พบอีก '+pm.n+' ใบ ('+fmtFull(pm.sum)+' บาท) ในเอกสารก่อน '+DATA_TRUST_START.label+' — กดเพื่อแสดง</button>';
+  h+='</div>';
+  return h;
+}
 function dmFilterRows(){
   var s=DM.state;
-  var rows=DM.cfg.rows;
+  var rows=dmBaseRows();
   if(s.moFrom||s.yrFrom||s.moTo||s.yrTo){
     rows=rows.filter(function(r){
       var my=dmMonthYear(r.dateStr);
@@ -2422,7 +2455,7 @@ function dmFilterRows(){
 }
 function dmDaysWithData(){
   var set={};
-  (DM.cfg.rows||[]).forEach(function(r){
+  dmBaseRows().forEach(function(r){
     var k=dateKey(r.dateStr);
     if(k)set[k]=(set[k]||0)+1;
   });
@@ -2483,7 +2516,7 @@ function dmCalClear(){
   dmRender();
 }
 function dmBuildMonthOptions(sel,cur){
-  var years=[...new Set(DM.cfg.rows.map(function(r){var my=dmMonthYear(r.dateStr);return my?my.yr:null;}).filter(Boolean))].sort();
+  var years=[...new Set(dmBaseRows().map(function(r){var my=dmMonthYear(r.dateStr);return my?my.yr:null;}).filter(Boolean))].sort();
   var months=[{v:'',l:'ทั้งหมด'},{v:'01',l:'ม.ค.'},{v:'02',l:'ก.พ.'},{v:'03',l:'มี.ค.'},{v:'04',l:'เม.ย.'},{v:'05',l:'พ.ค.'},{v:'06',l:'มิ.ย.'},{v:'07',l:'ก.ค.'},{v:'08',l:'ส.ค.'},{v:'09',l:'ก.ย.'},{v:'10',l:'ต.ค.'},{v:'11',l:'พ.ย.'},{v:'12',l:'ธ.ค.'}];
   return years; // years computed for year-select build below
 }
@@ -2513,7 +2546,7 @@ function dmRender(){
     var statsEl=document.getElementById('dmStats');
     if(statsEl)statsEl.innerHTML=cfg.statsDynamic(filtered,totalAll);
   }
-  var years=[...new Set(cfg.rows.map(function(r){var my=dmMonthYear(r.dateStr);return my?my.yr:null;}).filter(Boolean))].sort();
+  var years=[...new Set(dmBaseRows().map(function(r){var my=dmMonthYear(r.dateStr);return my?my.yr:null;}).filter(Boolean))].sort();
   var MOPT=[['','เดือน'],['01','ม.ค.'],['02','ก.พ.'],['03','มี.ค.'],['04','เม.ย.'],['05','พ.ค.'],['06','มิ.ย.'],['07','ก.ค.'],['08','ส.ค.'],['09','ก.ย.'],['10','ต.ค.'],['11','พ.ย.'],['12','ธ.ค.']];
   var html='';
   html+='<div style="display:flex;gap:8px;flex-wrap:wrap;align-items:center;margin-bottom:12px">';
@@ -2556,6 +2589,7 @@ function dmRender(){
   html+='<button class="hbtn hbtn-muted" onclick="dmPrint()">🖨️ บันทึกเป็น PDF</button>';
   html+='<button class="hbtn hbtn-green" onclick="dmExportExcel()">📊 บันทึกเป็น Excel</button>';
   html+='</div>';
+  html+=dmPreBarHtml(filtered);
   if(cfg.groupable&&(s.view==='group'||dmSelCount()>0)){
     var nSel=dmSelCount(),selRows=nSel?filtered.filter(function(r){return !!s.selNames[r.name];}):[];
     var selTot=selRows.reduce(function(a,r){return a+(r.amount||0);},0);
@@ -2759,7 +2793,7 @@ function openDetailModal(cfg){
     var pk=cfg.presetDays.slice().sort()[0];
     defY=+pk.slice(0,4);defM=+pk.slice(4,6);
   }
-  DM.state={view:'group',sort:'name',search:'',moFrom:'',yrFrom:'',moTo:'',yrTo:'',bankFilter:'',expanded:{},expandedItems:{},expandedBanks:{},calOpen:!!cfg.openCalendar,calYear:defY,calMonth:defM,selectedDays:selectedDays,selNames:{},onlySel:false};
+  DM.state={view:'group',sort:'name',search:'',moFrom:'',yrFrom:'',moTo:'',yrTo:'',bankFilter:'',expanded:{},expandedItems:{},expandedBanks:{},calOpen:!!cfg.openCalendar,calYear:defY,calMonth:defM,selectedDays:selectedDays,selNames:{},onlySel:false,incPre:false};
   openModal(cfg.icon+' '+cfg.title, '<div id="dmStats">'+(cfg.statsHtml||'')+'</div><div id="dmDynamic"></div>');
   dmRender();
 }
@@ -3157,7 +3191,10 @@ function showModalAP(){
   var all=arApFiltered(G.apRows2||[],ACTIVE_MONTHS);
   var agg=arApAgg(all);
   var norm=all.map(function(r){return {name:r.name,docNo:r.docNo,amount:r.bal,dateStr:toSlashDMY(r.dueDate),dateDisplay:fmtD(r.dueDate),docDateDisplay:fmtD(r.docDate),days:r.days,remarks:r.remarks||''};});
-  openDetailModal({title:'AP เจ้าหนี้ค้างจ่าย',icon:'📝',amountLabel:'ยอดค้าง',groupable:true,agingKind:'AP',rows:norm,itemsByDoc:G.apItemsByDoc,
+  // ใบก่อนวันเริ่มข้อมูลที่เชื่อถือได้ (ที่ไม่อยู่ใน all) — ซ่อนไว้ก่อน เปิดด้วยสวิตช์ในหน้าต่าง (ไม่นับในตัวเลขสรุปด้านบน)
+  var inAll=new Set(all);
+  var preNorm=(G.apRows2||[]).filter(function(r){return r.pre&&!inAll.has(r);}).map(function(r){return {name:r.name,docNo:r.docNo,amount:r.bal,dateStr:toSlashDMY(r.dueDate),dateDisplay:fmtD(r.dueDate),docDateDisplay:fmtD(r.docDate),days:r.days,remarks:r.remarks||'',pre:true};});
+  openDetailModal({title:'AP เจ้าหนี้ค้างจ่าย',icon:'📝',amountLabel:'ยอดค้าง',groupable:true,agingKind:'AP',rows:norm,preRows:preNorm,itemsByDoc:G.apItemsByDoc,
     statsHtml:'<div class="modal-summary">'+mStat('AP รวม',fmtKPI(agg.total),'var(--red)')+mStat('จำนวนรายการ',all.length+' รายการ','var(--blue)')+mStat('เกิน 60 วัน',fmtKPI(agg.a90+agg.a90p),'var(--red)')+mStat('ยังไม่เกินกำหนด',fmtKPI(agg.a30),'var(--green)')+'</div>'});
 }
 function showModalAPDue(){
@@ -8081,6 +8118,9 @@ function paySelAddShown(scope){
   var dk=paySelDefDate();
   if(paySelDateLocked(dk)){PAYSEL.msg='วันที่จ่าย '+paySelFmt(dk)+' อนุมัติแล้ว — เลือกวันอื่นก่อน';paySelRefresh();return;}
   var keys=paySelShownRows(scope),n=0,dup=0;
+  var pm0=paySelMap(),np=0,sp=0;
+  keys.forEach(function(k){var r0=pm0[k];if(r0&&r0.pre&&!PAYSEL.docs[k]){np++;sp+=r0.bal;}});
+  if(np>20&&!confirm('จะใส่ใบก่อน '+DATA_TRUST_START.label+' เข้าแผน '+np+' ใบ ยอดรวม '+fmtFull(sp)+' บาท — ส่วนมากเป็นยอดพักจากระบบเดิม ไม่ใช่หนี้จริง\nควรค้นหาชื่อเจ้าหนี้แล้วเลือกเฉพาะใบจริง ยืนยันใส่ทั้งหมด?'))return;
   keys.forEach(function(k){if(PAYSEL.docs[k]){dup++;return;}if(paySelAdd(k,dk))n++;});
   PAYSEL.msg=n?('ใส่เข้าแผนวันที่ '+paySelFmt(dk)+' แล้ว '+n+' ใบ'+(dup?' (มีในแผนอยู่แล้ว '+dup+' ใบ ไม่ซ้ำ)':'')):(keys.length?'ใบที่แสดงอยู่ทั้งหมดอยู่ในแผนแล้ว':'ไม่มีใบที่แสดงอยู่');
   paySelSave();paySelRefresh();
