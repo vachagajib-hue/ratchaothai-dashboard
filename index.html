@@ -8352,7 +8352,7 @@ function payRunPrint(dk){
   });
   rows+='<tr class="pr-sub"><td colspan="3"><b>รวมทั้งหมด '+g.openN+' ใบ · '+g.nameN+' เจ้าหนี้</b></td><td class="pr-right"></td><td class="pr-right"><b>'+fm(g.total)+'</b></td></tr>';
   var info='<div style="margin:6px 0 10px;font-size:12px;line-height:1.7"><b>วันที่เสนอจ่าย:</b> '+paySelFmt(g.dk)+' &nbsp;·&nbsp; <b>สถานะ:</b> '+paySelStatusLabel(x.st).replace(/^[^ ]+ /,'')+
-    (x.ca?'<br><b>เงินพร้อมใช้ ณ วันที่พิมพ์:</b> เงินฝาก '+fm(x.ca.dep)+' + วงเงิน OD คงเหลือ '+fm(x.ca.head)+' = '+fm(x.ca.avail)+' บาท &nbsp;·&nbsp; <b>ยอดเสนอจ่ายสะสมถึงวันนี้:</b> '+fm(g.cum)+' → <b>คงเหลือ '+fm(x.ca.avail-g.cum)+'</b> บาท':'')+'</div>';
+    '</div>';
   var sign=function(role,name){return '<div class="pr-signcol"><div class="pr-signrole">'+role+'</div><div class="pr-signline">- - - - - - - - - - - - - - - - - - - -</div><div class="pr-signname">( &nbsp;'+(name?paySelEsc(name):'.......................................')+'&nbsp; )</div><div class="pr-signdate">วันที่ ....... / ....... / .......</div></div>';};
   document.getElementById('printArea').innerHTML=
     prHeaderHtml('ใบเสนออนุมัติจ่ายเจ้าหนี้ประจำวันที่ '+paySelFmt(g.dk),'พิมพ์เมื่อ '+printTimestamp())+info+
@@ -10530,25 +10530,23 @@ async function pdfReadOne(pf){
     pf.result={bank:parsed.bank||pf.bank,accountNumber:parsed.account_number||'',accountName:parsed.account_name||'',period:parsed.period||'',closingBalance:parsed.closing_balance||0,currency:parsed.currency||'THB',txns:parsed.transactions||[],truncated:wasTruncated};
     pf.status='done';
 
-    // Auto-feed into RBANK_DATA
-    var bk=pf.result.bank||pf.bank;
-    if(!RBANK_DATA[bk])RBANK_DATA[bk]={uploaded:true,period:pf.result.period,accounts:[]};
-    RBANK_DATA[bk].uploaded=true;
+    // Auto-feed into RBANK_DATA — หาบัญชีเดิมด้วยเลขบัญชีที่ทำให้เป็นมาตรฐาน (ไม่สร้างบัญชีซ้ำเมื่อรูปแบบเลขต่างกัน)
+    var bk=bkCanonBank(pf.result.bank||pf.bank);
     var newTxns=pf.result.txns.map(function(t){return{date:normDate(t.date),desc:t.description,debit:t.debit,credit:t.credit,bal:t.balance};});
-    var existIdx=RBANK_DATA[bk].accounts.findIndex(function(a){return a.acctNo===pf.result.accountNumber;});
-    if(existIdx>=0){
-      // MERGE transactions - append new ones, avoid duplicates by date+desc+amount
-      var existing=RBANK_DATA[bk].accounts[existIdx];
-      var existKeys=new Set(existing.txns.map(function(t){return (t.date||'')+'|'+(t.desc||'')+'|'+(t.debit||0)+'|'+(t.credit||0);}));
-      var newOnly=newTxns.filter(function(t){return !existKeys.has((t.date||'')+'|'+(t.desc||'')+'|'+(t.debit||0)+'|'+(t.credit||0));});
-      existing.txns=existing.txns.concat(newOnly).sort(function(a,b){return (a.date||'').localeCompare(b.date||'');});
-      // Update closing balance to latest
-      existing.bal=pf.result.closingBalance;
-      console.log('Merged '+newOnly.length+' new txns into '+pf.result.accountNumber+', total: '+existing.txns.length);
+    var fnd=rbFindAcct(pf.result.accountNumber,bk);
+    if(fnd){
+      var existing=fnd.acct,before=existing.txns.length;
+      existing.txns=rbMergeTxns(existing.txns,newTxns);
+      if(newTxns.length||pf.result.closingBalance)existing.bal=pf.result.closingBalance;
+      RBANK_DATA[fnd.bk].uploaded=true;
+      pf.result.canonAcct=existing.acctNo;pf.result.canonBank=fnd.bk;
+      console.log('Merged '+(existing.txns.length-before)+' new txns into '+existing.acctNo+' ('+fnd.bk+'), total: '+existing.txns.length+(existing.acctNo!==pf.result.accountNumber?' [PDF เลขบัญชี "'+pf.result.accountNumber+'" ตรงกับบัญชีเดิม]':''));
     } else {
-      var acctData={acctNo:pf.result.accountNumber,name:pf.result.accountName+' '+pf.result.accountNumber,bal:pf.result.closingBalance,txns:newTxns};
-      RBANK_DATA[bk].accounts.push(acctData);
+      if(!RBANK_DATA[bk])RBANK_DATA[bk]={uploaded:true,period:pf.result.period,accounts:[]};
+      RBANK_DATA[bk].uploaded=true;
+      RBANK_DATA[bk].accounts.push({acctNo:pf.result.accountNumber,name:pf.result.accountName+' '+pf.result.accountNumber,bal:pf.result.closingBalance,txns:newTxns});
     }
+    try{rbDedupAll();}catch(e){console.error('rbDedupAll after pdf',e);}
   }catch(err){
     pf.status='error';
     pf.errorMsg=err.message;
@@ -10618,8 +10616,11 @@ async function pdfSendToRecon(pdfId){
   var pf=pdfFiles.find(function(f){return f.id===pdfId;});
   if(!pf||!pf.result){alert('ยังไม่มีข้อมูลจาก PDF นี้ — อ่าน PDF ให้เสร็จก่อน');return;}
   var r=pf.result;
-  var bk=r.bank||pf.bank;
+  var bk=bkCanonBank(r.bank||pf.bank);
   var acctNo=r.accountNumber||pf.file.name.replace(/\.pdf$/i,'');
+  // ใช้เลขบัญชี/ธนาคารรูปแบบเดิมที่มีอยู่แล้ว (จากชีต) เสมอ — กันสร้างบัญชีซ้ำในชีตเมื่อ PDF เขียนเลขต่างรูปแบบ
+  var fnd=rbFindAcct(acctNo,bk);
+  if(fnd){acctNo=fnd.acct.acctNo;bk=fnd.bk;}
   switchTab(5);selBank(bk);
   bankSetStatus('&#9203; กำลังบันทึกข้อมูลจาก PDF: '+projEsc(acctNo)+' ('+r.txns.length+' รายการ) ลง Google Sheets…','blue');
   var res=await saveBankToSheetsRetry(bk, acctNo, r.accountName||acctNo, r.period||'', r.txns);
@@ -10627,9 +10628,16 @@ async function pdfSendToRecon(pdfId){
     if(!RBANK_DATA[bk])RBANK_DATA[bk]={uploaded:true,period:r.period,accounts:[]};
     RBANK_DATA[bk].uploaded=true;
     RBANK_DATA[bk].period=r.period||RBANK_DATA[bk].period;
-    var acctData={acctNo:acctNo,name:r.accountName||acctNo,bal:r.closingBalance||0,txns:r.txns.map(function(t){return{date:t.date,desc:t.description,debit:t.debit,credit:t.credit,bal:t.balance};})};
-    var existIdx=RBANK_DATA[bk].accounts.findIndex(function(a){return a.acctNo===acctNo;});
-    if(existIdx>=0)RBANK_DATA[bk].accounts[existIdx]=acctData;else RBANK_DATA[bk].accounts.push(acctData);
+    var newT=r.txns.map(function(t){return{date:normDate(t.date)||t.date,desc:t.description,debit:t.debit,credit:t.credit,bal:t.balance};});
+    var ex=rbFindAcct(acctNo,bk);
+    if(ex){
+      // ต่อรายการเข้ากับของเดิม (เดิมทับด้วยรายการของ PDF ฉบับนี้อย่างเดียว ทำให้เดือนก่อนหน้าหายจากหน้าจอชั่วคราว)
+      ex.acct.txns=rbMergeTxns(ex.acct.txns,newT);
+      if(newT.length||r.closingBalance)ex.acct.bal=r.closingBalance||ex.acct.bal;
+    }else{
+      RBANK_DATA[bk].accounts.push({acctNo:acctNo,name:r.accountName||acctNo,bal:r.closingBalance||0,txns:bkOrderTxns(newT)});
+    }
+    try{rbDedupAll();}catch(e){console.error(e);}
     bankSetStatus('&#9989; บันทึกข้อมูลจาก PDF: '+projEsc(acctNo)+' ('+r.txns.length+' รายการ) ลง Google Sheets สำเร็จ','blue');
     if(document.getElementById('page5').classList.contains('active'))renderRecon();
   } else {
@@ -10756,6 +10764,67 @@ function bkCanonBank(b){
   var M={KASIKORNBANK:'KBANK',KASIKORN:'KBANK',KBNK:'KBANK',BANGKOKBANK:'BBL',KRUNGTHAIBANK:'KTB',SCBBANK:'SCB',SIAMCOMMERCIALBANK:'SCB',TMBTHANACHART:'TTB',TMB:'TTB',KIATNAKINPHATRA:'KKP',KIATNAKIN:'KKP'};
   return M[k]||String(b||'');
 }
+// ============================================================================
+// เลขบัญชีธนาคาร: เทียบแบบ "เฉพาะตัวเลข/x" ไม่สนช่องว่าง ขีด หรือรูปแบบ (เพิ่ม 3 ธ.ค. 2569)
+// เหตุผล: PDF ที่ AI อ่านอาจได้เลขบัญชีคนละรูปแบบกับในชีต (เช่น "242214794 8" vs "2422147948") — เดิมเทียบข้อความตรงตัว
+// จึงสร้าง "บัญชีใหม่ซ้ำ" ในตารางยอดสิ้นเดือน (ยอดรวมนับซ้ำ) — ตอนนี้ค้นหา/รวมด้วยเลขที่ทำให้เป็นมาตรฐานแล้ว
+// และเวลาบันทึกลงชีตจะใช้เลขบัญชีรูปแบบเดิมที่มีอยู่ในชีตเสมอ (ชีตจึงไม่เกิดบัญชีซ้ำ)
+// ============================================================================
+function rbAcctNorm(s){return String(s==null?'':s).toLowerCase().replace(/[^0-9x]/g,'');}
+// หาบัญชีเดิมของเลขนี้: ธนาคารเดียวกันก่อน แล้วค่อยข้ามธนาคาร (เฉพาะเลขยาว ≥ 8 หลัก กันชนกันของเลขสั้น/เลขที่ปิดบังบางส่วน)
+function rbFindAcct(acctNo,bk){
+  var n=rbAcctNorm(acctNo);if(!n)return null;
+  var keys=[bk].concat(Object.keys(RBANK_DATA).filter(function(k){return k!==bk;}));
+  for(var i=0;i<keys.length;i++){
+    var d=RBANK_DATA[keys[i]];if(!d||!d.accounts)continue;
+    if(i>0&&n.length<8)break;
+    for(var j=0;j<d.accounts.length;j++){
+      if(rbAcctNorm(d.accounts[j].acctNo)===n)return {bk:keys[i],idx:j,acct:d.accounts[j]};
+    }
+  }
+  return null;
+}
+// ต่อรายการใหม่เข้ารายการเดิม (นับตามจำนวนซ้ำ: รายการที่เหมือนกันจริงหลายรายการในวันเดียวไม่ถูกยุบ แต่ไม่เพิ่มซ้ำถ้ามีอยู่แล้ว)
+function rbMergeTxns(oldT,newT){
+  var k=function(t){return (t.date||'')+'|'+(t.desc||'')+'|'+(t.debit||0)+'|'+(t.credit||0);};
+  var cnt={};(oldT||[]).forEach(function(t){var x=k(t);cnt[x]=(cnt[x]||0)+1;});
+  var seen={},add=[];
+  (newT||[]).forEach(function(t){
+    var x=k(t);seen[x]=(seen[x]||0)+1;
+    if(seen[x]>(cnt[x]||0))add.push(t);
+  });
+  return bkOrderTxns((oldT||[]).concat(add));
+}
+function rbLastKey(txns){var m='';(txns||[]).forEach(function(t){var d=dateKey(t.date||'');if(d&&d>m)m=d;});return m;}
+// รวมบัญชีที่เลขเดียวกัน (ต่างรูปแบบ/ต่างรหัสธนาคาร) ใน RBANK_DATA ให้เหลือบัญชีเดียว — ใช้บัญชีที่มีรายการมากสุดเป็นหลัก
+function rbDedupAll(){
+  var by={};
+  Object.keys(RBANK_DATA).forEach(function(bk){
+    ((RBANK_DATA[bk]&&RBANK_DATA[bk].accounts)||[]).forEach(function(a){
+      var n=rbAcctNorm(a.acctNo);if(!n)return;
+      (by[n]=by[n]||[]).push({bk:bk,a:a});
+    });
+  });
+  var merged=0;
+  Object.keys(by).forEach(function(n){
+    var L=by[n];if(L.length<2)return;
+    var sameBank=L.every(function(x){return x.bk===L[0].bk;});
+    if(!sameBank&&n.length<8)return;
+    L.sort(function(x,y){return (y.a.txns||[]).length-(x.a.txns||[]).length;});
+    var main=L[0];
+    L.slice(1).forEach(function(o){
+      var mk=rbLastKey(main.a.txns),ok=rbLastKey(o.a.txns);
+      main.a.txns=rbMergeTxns(main.a.txns||[],o.a.txns||[]);
+      // ยอดคงเหลือ: ใช้ของบัญชีที่มีรายการล่าสุดกว่า (ถ้าอีกบัญชีไม่มีรายการ แต่มียอดปิด ให้ใช้ยอดนั้น)
+      if(ok&&(!mk||ok>mk)){var lt=main.a.txns[main.a.txns.length-1];main.a.bal=(lt&&lt.bal!=null)?lt.bal:o.a.bal;}
+      else if(!(o.a.txns||[]).length&&o.a.bal&&!(main.a.txns||[]).length)main.a.bal=o.a.bal;
+      var arr=RBANK_DATA[o.bk].accounts,ix=arr.indexOf(o.a);if(ix>=0)arr.splice(ix,1);
+      merged++;
+    });
+  });
+  if(merged)console.log('rbDedupAll: รวมบัญชีซ้ำ '+merged+' บัญชี');
+  return merged;
+}
 async function loadBankFromSheets() {
   bankSetStatus('&#9203; กำลังโหลด Bank Statement จากชีต BANK_STATEMENTS…','blue');
   try {
@@ -10782,7 +10851,7 @@ async function loadBankFromSheets() {
     rows.forEach(function(r) {
       var bk = bkCanonBank(String(r['Bank'] || ''));
       var acctNo = String(r['AcctNo'] || '');
-      var key = bk + '|' + acctNo;
+      var key = bk + '|' + (rbAcctNorm(acctNo) || acctNo);
       if (!grouped[key]) {
         grouped[key] = {
           bank: bk, acctNo: acctNo,
@@ -10816,11 +10885,12 @@ async function loadBankFromSheets() {
       var bk = g.bank;
       if (!RBANK_DATA[bk]) RBANK_DATA[bk] = {uploaded: true, period: g.period, accounts: []};
       RBANK_DATA[bk].uploaded = true;
-      var existIdx = RBANK_DATA[bk].accounts.findIndex(function(a) { return a.acctNo === g.acctNo; });
+      var existIdx = RBANK_DATA[bk].accounts.findIndex(function(a) { return rbAcctNorm(a.acctNo) === rbAcctNorm(g.acctNo); });
       var acctData = {acctNo: g.acctNo, name: g.acctName + ' ' + g.acctNo, bal: g.lastBal, txns: g.txns};
       if (existIdx >= 0) RBANK_DATA[bk].accounts[existIdx] = acctData;
       else RBANK_DATA[bk].accounts.push(acctData);
     });
+    try { rbDedupAll(); } catch (e) { console.error('rbDedupAll after load', e); }
 
     var total = Object.values(grouped).length;
     var txnTotal = rows.length;
@@ -10951,16 +11021,19 @@ async function csvSheetHandle(files){
     st.textContent='บันทึกลง Sheets…';
     st.className='pdf-item-status reading';
 
+    var fndC=rbFindAcct(acctNo,bk);
+    if(fndC){acctNo=fndC.acct.acctNo;bk=fndC.bk;}
     var res=await saveBankToSheetsRetry(bk, acctNo, acctNo+' (CSV)', period, txns);
     if(res.success){
       st.textContent='✅ บันทึกสำเร็จ '+txns.length+' รายการ';
       st.className='pdf-item-status done';
       if(!RBANK_DATA[bk])RBANK_DATA[bk]={uploaded:true,period:period,accounts:[]};
       RBANK_DATA[bk].uploaded=true;
-      var existIdx=RBANK_DATA[bk].accounts.findIndex(function(a){return a.acctNo===acctNo;});
-      var acctData={acctNo:acctNo,name:acctNo+' (CSV)',bal:lastBal,txns:bkOrderTxns(txns.map(function(t){return{date:t.date,desc:t.description,debit:t.debit,credit:t.credit,bal:t.balance};}))};
-      if(existIdx>=0)RBANK_DATA[bk].accounts[existIdx]=acctData;
-      else RBANK_DATA[bk].accounts.push(acctData);
+      var csvT=txns.map(function(t){return{date:t.date,desc:t.description,debit:t.debit,credit:t.credit,bal:t.balance};});
+      var exC=rbFindAcct(acctNo,bk);
+      if(exC){exC.acct.txns=rbMergeTxns(exC.acct.txns,csvT);if(lastBal)exC.acct.bal=lastBal;}
+      else RBANK_DATA[bk].accounts.push({acctNo:acctNo,name:acctNo+' (CSV)',bal:lastBal,txns:bkOrderTxns(csvT)});
+      try{rbDedupAll();}catch(e){console.error(e);}
       if(document.getElementById('page5').classList.contains('active'))renderRecon();
     } else {
       st.textContent='❌ บันทึกไม่สำเร็จ (ลอง 2 ครั้งแล้ว): '+(res.error||'ไม่ทราบสาเหตุ');
