@@ -605,7 +605,8 @@ body.viewer-mode a[href*="docs.google.com/spreadsheets"]{display:none!important;
 <div class="page" id="page7">
 <div class="info-box blue" style="margin-bottom:16px"><div class="info-box-title">&#9878;&#65039; หักกลบ AR/AP</div>รายชื่อที่มีทั้งยอดค้างรับ (AR) และค้างจ่าย (AP) พร้อมกัน — จับคู่ชื่อโดยตัดคำนำหน้า/ประเภทนิติบุคคลออกก่อนเทียบ</div>
 <div class="kpi-row" id="kpiNet"></div>
-<input class="modal-search" style="margin-bottom:12px" placeholder="&#128269; ค้นหาชื่อ…" oninput="filterTbl(this,'netTbl')">
+<div id="netPreBar"></div>
+<input class="modal-search" id="netSearch" style="margin-bottom:12px" placeholder="&#128269; ค้นหาชื่อ…" oninput="filterTbl(this,'netTbl')">
 <div style="overflow-x:auto"><table id="netTbl">
 <thead><tr><th>#</th><th>ชื่อ</th><th style="text-align:right">ยอด AR ค้างรับ</th><th style="text-align:right">ยอด AP ค้างจ่าย</th><th style="text-align:right">ส่วนต่าง (AR-AP)</th><th></th></tr></thead>
 <tbody id="netTbody"></tbody>
@@ -3437,28 +3438,51 @@ function normalizeCompanyName(name){
   s=s.replace(/\s+/g,' ').trim();
   return s||String(name||'').trim();
 }
-function arApNetRows(){
+var NET_INC_PRE=false;   // สวิตช์ "รวมเอกสารก่อน 2569" ในแท็บหักกลบ AR/AP (ปิดไว้เป็นค่าเริ่มต้น)
+function arApNetRows(incPre){
+  if(incPre===undefined)incPre=NET_INC_PRE;
   var fm=ACTIVE_MONTHS.length?ACTIVE_MONTHS:(G.allMonths||[]);
   var arF=arApFiltered(G.arRows2||[],fm);
   var apF=arApFiltered(G.apRows2||[],fm);
+  if(incPre){
+    // เติมเอกสารก่อนวันเริ่มข้อมูลที่เชื่อถือได้ (ที่ปกติถูกตัดออกจาก ACTIVE_MONTHS) — ไม่ซ้ำกับที่มีอยู่แล้ว
+    var inAr=new Set(arF),inAp=new Set(apF);
+    arF=arF.concat((G.arRows2||[]).filter(function(r){return r.pre&&!inAr.has(r);}));
+    apF=apF.concat((G.apRows2||[]).filter(function(r){return r.pre&&!inAp.has(r);}));
+  }
   var arMap={},apMap={};
   arF.forEach(function(r){
     var key=normalizeCompanyName(r.name);
-    if(!arMap[key])arMap[key]={label:r.name,total:0,docs:[]};
-    arMap[key].total+=r.bal;arMap[key].docs.push(r);
+    if(!arMap[key])arMap[key]={label:r.name,total:0,pre:0,docs:[]};
+    arMap[key].total+=r.bal;if(r.pre)arMap[key].pre+=r.bal;arMap[key].docs.push(r);
   });
   apF.forEach(function(r){
     var key=normalizeCompanyName(r.name);
-    if(!apMap[key])apMap[key]={label:r.name,total:0,docs:[]};
-    apMap[key].total+=r.bal;apMap[key].docs.push(r);
+    if(!apMap[key])apMap[key]={label:r.name,total:0,pre:0,docs:[]};
+    apMap[key].total+=r.bal;if(r.pre)apMap[key].pre+=r.bal;apMap[key].docs.push(r);
   });
   var rows=[];
   Object.keys(arMap).forEach(function(key){
     if(!apMap[key])return; // ต้องมีทั้งสองฝั่งถึงจะนับเป็นรายการหักกลบ
-    rows.push({key:key,label:arMap[key].label,arTotal:arMap[key].total,apTotal:apMap[key].total,net:arMap[key].total-apMap[key].total,arDocs:arMap[key].docs,apDocs:apMap[key].docs});
+    rows.push({key:key,label:arMap[key].label,arTotal:arMap[key].total,apTotal:apMap[key].total,arPre:arMap[key].pre,apPre:apMap[key].pre,net:arMap[key].total-apMap[key].total,arDocs:arMap[key].docs,apDocs:apMap[key].docs});
   });
   rows.sort(function(a,b){return Math.abs(b.net)-Math.abs(a.net);});
   return rows;
+}
+function netTogglePre(on){NET_INC_PRE=!!on;renderNet();}
+function netPreBarHtml(){
+  var base=arApNetRows(false),all=arApNetRows(true);
+  var fm=ACTIVE_MONTHS.length?ACTIVE_MONTHS:(G.allMonths||[]);
+  var inAr=new Set(arApFiltered(G.arRows2||[],fm)),inAp=new Set(arApFiltered(G.apRows2||[],fm));
+  var preAr=(G.arRows2||[]).filter(function(r){return r.pre&&!inAr.has(r);}),preAp=(G.apRows2||[]).filter(function(r){return r.pre&&!inAp.has(r);});
+  var sa=preAr.reduce(function(a,r){return a+r.bal;},0),sp=preAp.reduce(function(a,r){return a+r.bal;},0);
+  var h='<div style="display:flex;gap:10px;flex-wrap:wrap;align-items:center;margin-bottom:12px;padding:8px 10px;border:1px solid var(--gold2);border-radius:8px;background:rgba(212,168,67,0.07)">';
+  h+='<label style="display:inline-flex;align-items:center;gap:6px;cursor:pointer;font-size:12.5px;color:var(--gold2);font-weight:700"><input type="checkbox" '+(NET_INC_PRE?'checked ':'')+'onchange="netTogglePre(this.checked)">รวมเอกสารก่อน '+DATA_TRUST_START.label+'</label>';
+  h+='<span style="font-size:11.5px;color:var(--text2)">AR '+preAr.length.toLocaleString()+' ใบ · '+fmtFull(sa)+' บาท · AP '+preAp.length.toLocaleString()+' ใบ · '+fmtFull(sp)+' บาท</span>';
+  h+='<span style="font-size:11.5px;color:var(--text2)">· '+(NET_INC_PRE?'ตอนนี้จับคู่ได้ '+all.length+' ราย (เพิ่มจากเฉพาะ '+DATA_TRUST_START.label.replace(/^1 ม\.ค\. /,'')+' อีก '+(all.length-base.length)+' ราย)':'เปิดแล้วจะจับคู่ได้ '+all.length+' ราย (ตอนนี้ '+base.length+' ราย)')+'</span>';
+  h+='<span style="font-size:11px;color:var(--muted)">เอกสารก่อน 2569 ส่วนมากเป็นยอดยกมา/ยอดพักจากระบบเดิม ยังไม่ผ่านการไล่ตรวจ — อย่านำไปหักกลบจริงก่อนยืนยันว่าเป็นหนี้จริง</span>';
+  h+='</div>';
+  return h;
 }
 function renderNet(){
   var rows=arApNetRows();
@@ -3466,14 +3490,17 @@ function renderNet(){
   var totAP=rows.reduce(function(s,r){return s+r.apTotal;},0);
   var totNet=rows.reduce(function(s,r){return s+r.net;},0);
   document.getElementById('kpiNet').innerHTML=
-    kpi('blue','⚖️','rgba(91,143,249,0.18)','จำนวนรายที่จับคู่ได้',rows.length+' ราย','blue','มีทั้ง AR และ AP','')+
+    kpi('blue','⚖️','rgba(91,143,249,0.18)','จำนวนรายที่จับคู่ได้',rows.length+' ราย','blue','มีทั้ง AR และ AP'+(NET_INC_PRE?' · รวมก่อน 2569':' · เฉพาะ 2569'),'')+
     kpi('gold','📋','rgba(212,168,67,0.18)','ยอด AR รวม (ที่จับคู่)',fmtKPI(totAR),'gold','','')+
     kpi('red','📝','rgba(224,92,92,0.18)','ยอด AP รวม (ที่จับคู่)',fmtKPI(totAP),'red','','')+
     kpi(totNet>=0?'green':'red',totNet>=0?'✅':'⚠','rgba(76,175,125,0.18)','ส่วนต่างสุทธิ (AR-AP)',fmtKPI(totNet),totNet>=0?'green':'red',totNet>=0?'AR สูงกว่า':'AP สูงกว่า','');
+  var nb=document.getElementById('netPreBar');if(nb)nb.innerHTML=netPreBarHtml();
+  function preSub(v){return v>0.005?'<div style="font-size:10.5px;font-weight:400;color:var(--muted)">รวมก่อน 2569 '+fmtFull(v)+'</div>':'';}
   document.getElementById('netTbody').innerHTML=rows.map(function(r,i){
     var cls=r.net>0?'green':r.net<0?'red':'teal';
-    return '<tr><td class="rank">'+(i+1)+'</td><td>'+r.label+'</td><td class="right gold">'+fmtFull(r.arTotal)+'</td><td class="right red">'+fmtFull(r.apTotal)+'</td><td class="right '+cls+'" style="font-weight:700">'+fmtFull(r.net)+'</td><td><button class="kpi-btn" style="position:static" onclick="showNetDetail(\''+r.key.replace(/'/g,"\\'")+'\')">📋 ดูรายละเอียด</button></td></tr>';
+    return '<tr><td class="rank">'+(i+1)+'</td><td>'+r.label+'</td><td class="right gold">'+fmtFull(r.arTotal)+preSub(r.arPre)+'</td><td class="right red">'+fmtFull(r.apTotal)+preSub(r.apPre)+'</td><td class="right '+cls+'" style="font-weight:700">'+fmtFull(r.net)+'</td><td><button class="kpi-btn" style="position:static" onclick="showNetDetail(\''+r.key.replace(/'/g,"\\'")+'\')">📋 ดูรายละเอียด</button></td></tr>';
   }).join('');
+  var ns=document.getElementById('netSearch');if(ns&&ns.value)filterTbl(ns,'netTbl');
 }
 
 // ===== หน้า "สมุดบัญชีธนาคาร" (page8, เพิ่ม 11 ก.ย. 2569) =====
@@ -7834,13 +7861,14 @@ function showNetDetail(key){
   if(!r)return;
   var arSorted=r.arDocs.slice().sort(function(a,b){return docSortKey(a).localeCompare(docSortKey(b));});
   var apSorted=r.apDocs.slice().sort(function(a,b){return docSortKey(a).localeCompare(docSortKey(b));});
-  var arRows=arSorted.map(function(d){return '<tr><td>'+d.docNo+'</td><td>'+fmtD(d.dueDate)+'</td><td class="right gold">'+fmtFull(d.bal)+'</td><td>'+agingBadge(d.days,'AR')+'</td></tr>';}).join('');
-  var apRows=apSorted.map(function(d){return '<tr><td>'+d.docNo+'</td><td>'+fmtD(d.dueDate)+'</td><td class="right red">'+fmtFull(d.bal)+'</td><td>'+agingBadge(d.days,'AP')+'</td></tr>';}).join('');
-  var docCols=[{label:'เลขที่',get:function(d){return d.docNo;}},{label:'ครบกำหนด',get:function(d){return fmtD(d.dueDate);}},{label:'จำนวนเงิน',right:true,get:function(d){return fmtFull(d.bal);}},{label:'อายุ (วัน)',get:function(d){return d.days!==null&&d.days!==undefined?Math.round(d.days):'';}}];
+  var preTag=function(d){return d.pre?' <span style="font-size:10.5px;color:var(--gold2)">⚠ ก่อน 2569</span>':'';};
+  var arRows=arSorted.map(function(d){return '<tr><td>'+d.docNo+preTag(d)+'</td><td>'+fmtD(d.dueDate)+'</td><td class="right gold">'+fmtFull(d.bal)+'</td><td>'+agingBadge(d.days,'AR')+'</td></tr>';}).join('');
+  var apRows=apSorted.map(function(d){return '<tr><td>'+d.docNo+preTag(d)+'</td><td>'+fmtD(d.dueDate)+'</td><td class="right red">'+fmtFull(d.bal)+'</td><td>'+agingBadge(d.days,'AP')+'</td></tr>';}).join('');
+  var docCols=[{label:'เลขที่',get:function(d){return d.docNo+(d.pre?' (ก่อน 2569)':'');}},{label:'ครบกำหนด',get:function(d){return fmtD(d.dueDate);}},{label:'จำนวนเงิน',right:true,get:function(d){return fmtFull(d.bal);}},{label:'อายุ (วัน)',get:function(d){return d.days!==null&&d.days!==undefined?Math.round(d.days):'';}}];
   dmRegisterSimple('netAR','หักกลบ AR — '+r.label,docCols,arSorted);
   dmRegisterSimple('netAP','หักกลบ AP — '+r.label,docCols,apSorted);
   openModal('⚖️ หักกลบ AR/AP — '+r.label,
-    '<div class="modal-summary">'+mStat('ยอด AR',fmtKPI(r.arTotal),'var(--gold2)')+mStat('ยอด AP',fmtKPI(r.apTotal),'var(--red)')+mStat('ส่วนต่าง',fmtKPI(r.net),r.net>=0?'var(--green)':'var(--red)')+'</div>'+
+    '<div class="modal-summary">'+mStat('ยอด AR',fmtKPI(r.arTotal),'var(--gold2)')+mStat('ยอด AP',fmtKPI(r.apTotal),'var(--red)')+mStat('ส่วนต่าง',fmtKPI(r.net),r.net>=0?'var(--green)':'var(--red)')+((r.arPre>0.005||r.apPre>0.005)?mStat('ในนี้ก่อน 2569: AR / AP',fmtKPI(r.arPre)+' / '+fmtKPI(r.apPre),'var(--gold2)'):'')+'</div>'+
     '<div style="display:grid;grid-template-columns:1fr 1fr;gap:16px;margin-top:12px">'+
     '<div><div style="font-weight:700;color:var(--gold2);margin-bottom:8px">📋 เอกสาร AR ('+r.arDocs.length+' รายการ)</div>'+dmExportBtns('netAR')+'<table><thead><tr><th>เลขที่</th><th>ครบกำหนด</th><th style="text-align:right">จำนวนเงิน</th><th>สถานะ</th></tr></thead><tbody>'+arRows+'</tbody></table></div>'+
     '<div><div style="font-weight:700;color:var(--red);margin-bottom:8px">📝 เอกสาร AP ('+r.apDocs.length+' รายการ)</div>'+dmExportBtns('netAP')+'<table><thead><tr><th>เลขที่</th><th>ครบกำหนด</th><th style="text-align:right">จำนวนเงิน</th><th>สถานะ</th></tr></thead><tbody>'+apRows+'</tbody></table></div>'+
