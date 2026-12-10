@@ -1235,23 +1235,34 @@ async function dqBackground(force){
 // ถ้าปล่อยให้ throw ทันทีตั้งแต่ครั้งแรก ชีตที่เป็น "ออปชันเสริม" (Q09-Q14, MANUAL_MATCH, Q15) จะถูก
 // catch(optionalFallback) กลืน error แล้วแสดงผลเป็น {rows:[]} เงียบๆ ทำให้ดูเหมือน "ไม่มีข้อมูล/ยังไม่มีชีต"
 // ทั้งที่จริงข้อมูลมีอยู่ แค่ดึงไม่สำเร็จรอบนั้น — จึงเพิ่ม retry อัตโนมัติก่อนจะยอมให้ throw จริง
+// ตัวตัดรอ (เพิ่ม 10 ธ.ค. 2569): เดิมถ้า Apps Script ไม่ตอบ คำขอจะค้างตลอดไป ทำให้หน้าโหลดหมุนค้างทั้งหน้า (ชุดละ 4 ชีตรอกันทั้งชุด)
+// ตอนนี้แต่ละคำขอมีเวลาจำกัด — เกินเวลาจะยกเลิกแล้วลองใหม่ (retry เดิม 2 รอบ) และหน้าโหลดจะบอกว่ากำลังรอชีตไหนอยู่
+// ชีตใหญ่ให้เวลานานกว่าปกติ เพราะข้อมูลหลายหมื่นแถวอาจใช้เวลาเกิน 1 นาทีตามปกติ
+var FS_WAIT={};   // ชื่อชีต -> {t: เวลาเริ่มรอ, attempt: รอบที่}
+function fetchSheetTimeoutMs(name){return /^(Q14|Q15|Q10|Q13|Q16|Q19|Q27|BANK_STATEMENTS)/.test(String(name||''))?150000:60000;}
 async function fetchSheet(name, _attempt){
   var attempt=_attempt||0;
   if(!attempt)DQ.inflight++;
   var url=APPS_URL+'?sheet='+encodeURIComponent(name);
   var out;
+  var ctl=(typeof AbortController!=='undefined')?new AbortController():null;
+  var tmo=fetchSheetTimeoutMs(name),tmr=null,timedOut=false;
+  FS_WAIT[name]={t:Date.now(),attempt:attempt};
+  if(ctl)tmr=setTimeout(function(){timedOut=true;try{ctl.abort();}catch(e){}},tmo);
   try{
     var res=AUTH.enabled
-      ? await fetch(APPS_URL,{method:'POST',redirect:'follow',mode:'cors',credentials:'omit',headers:{'Content-Type':'text/plain'},body:JSON.stringify({action:'read',sheet:name,token:AUTH.token})})
+      ? await fetch(APPS_URL,{method:'POST',redirect:'follow',mode:'cors',credentials:'omit',headers:{'Content-Type':'text/plain'},body:JSON.stringify({action:'read',sheet:name,token:AUTH.token}),signal:ctl?ctl.signal:undefined})
       : await fetch(url,{
       method:'GET',
       redirect:'follow',
       mode:'cors',
       credentials:'omit',
-      headers:{'Accept':'application/json'}
+      headers:{'Accept':'application/json'},
+      signal:ctl?ctl.signal:undefined
     });
     if(!res.ok)throw new Error('HTTP '+res.status);
     var json=await res.json();
+    clearTimeout(tmr);
     if(json.error){if(AUTH.enabled&&adminFail(json)){var ae=new Error(json.error);ae.noRetry=true;throw ae;}throw new Error(json.error);}
     var rows=json.rows||[];
     if(!rows.length)out={cols:[],rows:[],count:json.count};
@@ -1260,6 +1271,8 @@ async function fetchSheet(name, _attempt){
       out={cols,rows:rows.map(function(r){return cols.map(function(c){return r[c];});}),count:json.count};
     }
   }catch(err){
+    clearTimeout(tmr);delete FS_WAIT[name];
+    if(timedOut)err=new Error('Apps Script ไม่ตอบสนองภายใน '+Math.round(tmo/1000)+' วินาที (ชีต '+name+')');
     var MAX_RETRIES=2; // ลองรวมสูงสุด 3 ครั้ง (1 ครั้งแรก + retry 2 ครั้ง)
     // "Sheet not found" = ชื่อแท็บในชีตไม่ตรง ลองซ้ำก็ไม่หาย — แจ้ง error ทันทีไม่ต้องรอ retry
     if(attempt>=MAX_RETRIES||(err&&err.noRetry)||/Sheet not found|^forbidden|^login required/i.test(String(err&&err.message||err))){
@@ -1272,6 +1285,7 @@ async function fetchSheet(name, _attempt){
     return fetchSheet(name, attempt+1);
   }
   DQ.inflight=Math.max(0,DQ.inflight-1);
+  delete FS_WAIT[name];
   try{dqRecOk(name,out.cols,out.rows,out.count);}catch(e){console.error('dqRecOk',e);}
   return out;
 }
@@ -1352,6 +1366,14 @@ async function loadAllData(opts){
     return optional?p.catch(optionalFallback):p;
   };};
   ov.style.display='flex';ov.style.opacity='1';
+  // แสดงชื่อชีตที่กำลังรอ + เวลาที่รอมา (เมื่อมีชีตใดรอเกินปกติ จะเห็นทันทีว่าติดที่ไหน)
+  var waitTimer=setInterval(function(){
+    var ks=Object.keys(FS_WAIT);if(!ks.length)return;
+    var now=Date.now();
+    var lst=ks.map(function(k){var w=FS_WAIT[k],sec=Math.round((now-w.t)/1000);return k+' ('+sec+' วิ'+(w.attempt?' · ลองใหม่ครั้งที่ '+w.attempt:'')+')';});
+    if(lst.length>4)lst=lst.slice(0,4).concat(['…']);
+    st.textContent='กำลังรอข้อมูล: '+lst.join(', ');
+  },1000);
   try{
     st.textContent='กำลังดึงข้อมูลทั้งหมด (ทยอยพร้อมกันเป็นชุด)…';
     // ดึงข้อมูลเป็นชุดละ 4 ตัวพร้อมกัน (ไม่ใช่พร้อมกันหมดทีเดียว) — เร็วกว่าทีละตัวเรียงกันมาก
@@ -1364,6 +1386,7 @@ async function loadAllData(opts){
       HF('Q14_EXPENSE_DETAIL_BY_ACCOUNT',1),HF('Q09_AR_INVOICE_ITEMS',1),HF('Q10_AP_INVOICE_ITEMS',1),HF('Q11_SAP_MONTHLY_BALANCE',1),
       HF('Q12_PL_BY_ACCOUNT_MONTHLY',1),HF('Q13_AP_OUTSTANDING_BY_CATEGORY',1),HF('MANUAL_MATCH',1),HF('Q15_BANK_JOURNAL',1)
     ], 4);
+    clearInterval(waitTimer);
     var q01=results[0],q02=results[1],q03=results[2],q04=results[3],q05=results[4],q08=results[5],
         q14=results[6],q09=results[7],q10=results[8],q11=results[9],q12=results[10],q13=results[11],qmm=results[12],q15=results[13];
 
@@ -1632,8 +1655,9 @@ async function loadAllData(opts){
     setTimeout(function(){dqBackground(!opts.force);},1500);
     setTimeout(function(){try{tbLoad(!!(opts.force&&opts.force.length));}catch(e){console.error(e);}},2500);   // โหลดงบทดลองเบื้องหลังเพื่อแสดงสถานะที่หน้าภาพรวม   // โหลด Q26/Q27 เบื้องหลัง ให้แถบสถานะข้อมูลครบทุกชีต
   }catch(err){
+    clearInterval(waitTimer);
     console.error(err);
-    st.textContent='\u26a0\ufe0f \u0e40\u0e0a\u0e37\u0e48\u0e2d\u0e21\u0e15\u0e48\u0e2d\u0e44\u0e21\u0e48\u0e44\u0e14\u0e49 \u2014 \u0e43\u0e0a\u0e49\u0e02\u0e49\u0e2d\u0e21\u0e39\u0e25\u0e2a\u0e33\u0e23\u0e2d\u0e07\u2026';
+    st.textContent='\u26a0\ufe0f \u0e40\u0e0a\u0e37\u0e48\u0e2d\u0e21\u0e15\u0e48\u0e2d\u0e44\u0e21\u0e48\u0e44\u0e14\u0e49 \u2014 \u0e43\u0e0a\u0e49\u0e02\u0e49\u0e2d\u0e21\u0e39\u0e25\u0e2a\u0e33\u0e23\u0e2d\u0e07\u2026'+(err&&err.message?' ('+String(err.message).slice(0,120)+')':'');
     st.className='loading-status err';
     setTimeout(function(){renderFallback();ov.style.opacity='0';setTimeout(function(){ov.style.display='none';},400);},1500);
     DQ.bgDone=true;dqSchedule();
