@@ -3079,7 +3079,7 @@ function dmSimplePrintDoc(title,columns,rows,opts){
   // ต้องห่อแถวหัวตารางด้วย <thead> จริงๆ (ไม่ใช่แค่ <tr> ตัวแรกลอยๆ ใน <table>) เบราว์เซอร์ถึงจะรู้ว่า
   // ต้องพิมพ์หัวตารางซ้ำทุกหน้าเวลาตารางยาวเกิน 1 หน้า — ถ้าไม่ห่อ thead หัวตารางจะโผล่แค่หน้าแรกหน้าเดียว
   var theadHtml='<thead><tr>'+columns.map(function(c){return '<th'+(c.right?' class="pr-right"':'')+'>'+c.label+'</th>';}).join('')+'</tr></thead>';
-  var tbodyHtml='<tbody>'+rows.map(function(r){var isSum=!!(r&&r._sum)||/^\s*รวมทั้งหมด/.test(String(columns[0].get(r)));return '<tr'+(isSum?' class="pr-sub"':'')+'>'+columns.map(function(c){return '<td'+(c.right?' class="pr-right"':'')+(c.nowrap?' style="white-space:nowrap;word-break:keep-all;overflow-wrap:normal"':'')+'>'+c.get(r)+'</td>';}).join('')+'</tr>';}).join('')+'</tbody>';
+  var tbodyHtml='<tbody>'+rows.map(function(r){var isSum=!!(r&&r._sum)||/^\s*รวมทั้งหมด/.test(String(columns[0].get(r)));return '<tr'+(isSum?' class="pr-sub"':(r&&r._bold?' style="font-weight:700;background:#eef2f7"':''))+'>'+columns.map(function(c){return '<td'+(c.right?' class="pr-right"':'')+(c.nowrap?' style="white-space:nowrap;word-break:keep-all;overflow-wrap:normal"':'')+'>'+c.get(r)+'</td>';}).join('')+'</tr>';}).join('')+'</tbody>';
   document.getElementById('printArea').innerHTML=
     prHeaderHtml(title,(opts&&opts.meta)||('จำนวน '+rows.length+' รายการ &nbsp;·&nbsp; พิมพ์เมื่อ '+printTimestamp()))+
     ((opts&&opts.infoHtml)||'')+
@@ -10547,7 +10547,7 @@ function reconIssueGuide(side,it,code){
 // คำนวณข้อมูลรายงาน (ต้องรอให้ RECON_EXPL คำนวณเสร็จก่อน)
 function reconIssueBuild(){
   var C=RECON_CMP,E=RECON_EXPL;
-  var out={ok:false,curYm:'',summary:[],items:[],pairs:[],nPairs:0,dateItems:[],usd:[],accts:[],cleared:[],cancelled:[],err:''};
+  var out={ok:false,curYm:'',summary:[],items:[],pairs:[],nPairs:0,nz:[],dateItems:[],usd:[],accts:[],cleared:[],cancelled:[],err:''};
   if(!C){out.err='ยังไม่มีข้อมูลตารางเทียบยอด';return out;}
   if(E.state!=='done'){out.err='ระบบยังคำนวณส่วนที่อธิบายแล้วไม่เสร็จ — รอสักครู่แล้วกดใหม่';return out;}
   var now=new Date(),curYm=now.getFullYear()+'-'+String(now.getMonth()+1).padStart(2,'0');
@@ -10619,17 +10619,29 @@ function reconIssueBuild(){
           }
         }
       });
+      // รวมเป็นกลุ่ม บัญชี × เดือน × ทิศทาง ตามตัวเลข "ส่วนต่างหลัก" ของการ์ดสมุดบัญชี (SAP สุทธิ − แบงค์):
+      // กลุ่มที่ผลรวมผลต่อส่วนต่าง < 1 บาท (การ์ดขึ้น "ตรงกัน") ไม่ใช่งานที่ต้องบันทึก → ย้ายไปหมวด "สุทธิเป็นศูนย์" (ยกเว้นมีรายการที่ผู้ใช้ยืนยันว่าไม่ตรง)
+      var mi={'in':[],'out':[]};
       [['inSap',det.inSap],['outSap',det.outSap],['inBank',det.inBank],['outBank',det.outBank]].forEach(function(g){
         g[1].forEach(function(it){
           var cat=bkItemCat(it);
           if(it._abs){out.nAbsorbed=(out.nAbsorbed||0)+1;return;}
           if(cat==='new'||cat==='bad'){
-            var eff=reconIssueEff(g[0],it.amt);itemCum+=eff;n++;
-            acctItems.push({code:p.code,name:p.name,bankNo:bankNo,ym:ym,side:g[0],date:it.date||'',doc:it.doc||'',desc:it.desc||'',amt:it.amt,eff:eff,guide:reconIssueGuide(g[0],it,p.code),cat:cat,chk:(it.ov&&it.ov.status!=='matched')?('ตรวจแล้ว: ยืนยันว่าไม่ตรง'+(it.ov.note?' — '+it.ov.note:'')):''});
+            var eff=reconIssueEff(g[0],it.amt);
+            mi[(g[0]==='inSap'||g[0]==='inBank')?'in':'out'].push({code:p.code,name:p.name,bankNo:bankNo,ym:ym,side:g[0],date:it.date||'',doc:it.doc||'',desc:it.desc||'',amt:it.amt,eff:eff,guide:reconIssueGuide(g[0],it,p.code),cat:cat,chk:(it.ov&&it.ov.status!=='matched')?('ตรวจแล้ว: ยืนยันว่าไม่ตรง'+(it.ov.note?' — '+it.ov.note:'')):''});
           } else if(cat==='date'){
             acctDate.push({code:p.code,name:p.name,bankNo:bankNo,ym:ym,side:g[0],date:it.date||'',doc:it.doc||'',desc:it.desc||'',amt:it.amt,hint:(it.hint||[]).join(', ')});
           }
         });
+      });
+      ['in','out'].forEach(function(k){
+        var L=mi[k];if(!L.length)return;
+        var net=L.reduce(function(t,r){return t+r.eff;},0);
+        if(Math.abs(net)<1&&!L.some(function(r){return r.cat==='bad';})){
+          L.forEach(function(r){r.guide='เดือนนี้ผลรวมทิศทางนี้สุทธิเป็นศูนย์ (การ์ดสมุดบัญชีขึ้น "ตรงกัน") — ไม่ต้องบันทึก ตรวจวันที่/เอกสารเท่านั้น';out.nz.push(r);});
+        } else {
+          L.forEach(function(r){acctItems.push(r);itemCum+=r.eff;n++;});
+        }
       });
       nByMonth[ym]=n;fin();
     });
@@ -10638,8 +10650,8 @@ function reconIssueBuild(){
     var dayNum=function(d){var k=dateKey(d||'');return k&&k.length===8?Date.UTC(+k.slice(0,4),+k.slice(4,6)-1,+k.slice(6,8))/86400000:0;};
     var pairSeq=0;
     [['inSap','inBank'],['outSap','outBank']].forEach(function(sd){
-      var sapL=acctItems.filter(function(x){return x.side===sd[0]&&!x.paired;});
-      var bankL=acctItems.filter(function(x){return x.side===sd[1]&&!x.paired;});
+      var sapL=acctItems.filter(function(x){return x.side===sd[0]&&!x.paired&&x.cat!=='bad';});   // รายการที่ผู้ใช้ยืนยันว่า "ไม่ตรง" ไม่นำไปหักล้าง
+      var bankL=acctItems.filter(function(x){return x.side===sd[1]&&!x.paired&&x.cat!=='bad';});
       sapL.sort(function(a,b){return dayNum(a.date)-dayNum(b.date);});
       sapL.forEach(function(a){
         var best=null,bd=1e18;
@@ -10714,14 +10726,26 @@ function reconIssueReport(){
   var subRow=function(lbl,a){return {sec:'',dir:'',acct:'',bankNo:'',ym:'',date:'',doc:'',desc:lbl+' — '+a.length+' รายการ',src:'',chk:'',amt:sumOf(a,'amt'),eff:sumOf(a,'eff'),guide:'',_sum:true};};
   var tot=sumOf(itIn,'eff')+sumOf(itOut,'eff')+sumOf(itRes,'eff');
   var coreRows=[];
-  itIn.forEach(function(r){coreRows.push(mkRow(r,'รับ'));});
+  // แถวรวมของกลุ่ม บัญชี × เดือน (เฉพาะกลุ่มที่มี ≥ 2 รายการ) = ตัวเลข "ส่วนต่างหลัก" ของการ์ดสมุดบัญชีเดือนนั้น ใช้เทียบกับหน้าสมุดบัญชีได้
+  var addGrouped=function(list,dir,dirLbl){
+    var i=0;
+    while(i<list.length){
+      var j=i,key=list[i].code+'|'+list[i].ym;
+      while(j<list.length&&list[j].code+'|'+list[j].ym===key){coreRows.push(mkRow(list[j],dir));j++;}
+      var g=list.slice(i,j);
+      if(g.length>=2)coreRows.push({sec:'',dir:'',acct:'',bankNo:'',ym:'',date:'',doc:'',desc:'รวม '+g[0].code+' '+ymLabelThai(g[0].ym)+' ('+dirLbl+') — '+g.length+' รายการ',src:'',chk:'',amt:null,eff:sumOf(g,'eff'),guide:'',_bold:true});
+      i=j;
+    }
+  };
+  addGrouped(itIn,'รับ','เงินเข้า');
   if(itIn.length)coreRows.push(subRow('รวมขารับ (เงินเข้า)',itIn));
-  itOut.forEach(function(r){coreRows.push(mkRow(r,'จ่าย'));});
+  addGrouped(itOut,'จ่าย','เงินออก');
   if(itOut.length)coreRows.push(subRow('รวมขาจ่าย (เงินออก)',itOut));
   itRes.forEach(function(r){coreRows.push(mkRow(r,''));});
   var grandRow={sec:'',dir:'',acct:'',bankNo:'',ym:'',date:'',doc:'',desc:'รวมทั้งหมด — ผลต่อส่วนต่าง (ธนาคาร−SAP) = ขารับ + ขาจ่าย + ส่วนที่ระบุรายการไม่ได้',src:'',chk:'',amt:null,eff:tot,guide:'',_sum:true};
   var det=coreRows.slice();det.push(grandRow);
   var otherRows=[];
+  R.nz.forEach(function(r){otherRows.push({sec:'สุทธิเป็นศูนย์',dir:isIn(r.side)?'รับ':'จ่าย',acct:r.code+' — '+r.name,bankNo:r.bankNo,ym:ymLabelThai(r.ym),date:r.date,doc:r.doc,desc:r.desc,src:reconIssueSideLbl(r.side),amt:r.amt,eff:null,guide:r.guide});});
   R.pairs.forEach(function(r){otherRows.push({sec:'หักล้างกัน',dir:isIn(r.side)?'รับ':'จ่าย',acct:r.code+' — '+r.name,bankNo:r.bankNo,ym:ymLabelThai(r.ym),date:r.date,doc:r.doc,desc:r.desc,src:reconIssueSideLbl(r.side),amt:r.amt,eff:null,guide:r.guide});});
   R.dateItems.forEach(function(r){otherRows.push({sec:'รอแก้วันที่',dir:isIn(r.side)?'รับ':'จ่าย',acct:r.code+' — '+r.name,bankNo:r.bankNo,ym:ymLabelThai(r.ym),date:r.date,doc:r.doc,desc:r.desc,src:reconIssueSideLbl(r.side),amt:r.amt,eff:null,guide:'ยอดตรงอีกฝั่งแต่คนละวัน ('+r.hint+') → แก้วันที่ SAP (ไม่รวมในยอดรวม)'});});
   var usdRows=[];
@@ -10749,6 +10773,7 @@ function reconIssueReport(){
   var omitted={pairs:R.pairs.length,dates:R.dateItems.length};
   var detPrint=coreRows.concat([grandRow],usdRows);
   var omitTxt=[];
+  if(R.nz.length)omitTxt.push('สุทธิเป็นศูนย์ในเดือนนั้น '+R.nz.length+' รายการ');
   if(omitted.pairs)omitTxt.push('รายการหักล้างกันเอง '+R.nPairs+' คู่ ('+omitted.pairs+' รายการ)');
   if(omitted.dates)omitTxt.push('รอแก้วันที่ '+omitted.dates+' รายการ');
   if(R.nAbsorbed)omitTxt.push('ยืนยันเองแล้ว '+R.nAbsorbed+' รายการ');
@@ -10766,7 +10791,7 @@ function reconIssueReport(){
   h+=clrHtml;
   if(R.cancelled.length)h+='<div style="border:1.5px solid var(--red);background:rgba(224,92,92,0.08);padding:10px 14px;margin-bottom:12px;font-size:12.5px;line-height:1.8"><b style="color:var(--red)">⚠️ บัญชีที่ยกเลิกใน SAP แล้วแต่ธนาคารยังมียอด — ต้องตรวจสอบก่อน (ไม่ลงรายการรายใบ)</b><br>'+R.cancelled.map(function(r){return bkDiffEsc(r.code+' — '+r.name+(r.bankNo?' (บัญชีธนาคาร '+r.bankNo+')':''))+' · ยอดธนาคาร '+(r.bank==null?'—':fmtFull(r.bank))+' · ยอด SAP '+(r.sap==null?'—':fmtFull(r.sap))+' · ส่วนต่างสะสม <b>'+fmtFull(r.un)+'</b> ณ '+bkDiffEsc(ymLabelThai(r.ym));}).join('<br>')+'</div>';
   h+='<div style="font-size:12.5px;color:var(--muted);margin-bottom:10px;line-height:1.7">เฉพาะบัญชี/เดือนที่ยังเป็นสีแดงก่อนเดือนปัจจุบัน ('+ymLabelThai(R.curYm)+' ไม่รวม) และมีสเตทเมนท์ธนาคารอัปโหลดแล้ว · ตัวเลขสีแดงในตารางเป็นยอดสะสม จึงแสดงเดือนที่รายการเกิดจริงแยกไว้ · รายการที่ยืนยันเองแล้วว่าตรงกันไม่แสดง</div>';
-  h+='<div style="display:flex;gap:8px;flex-wrap:wrap;margin-bottom:12px"><span class="bkd-cnt" style="cursor:default;padding:5px 10px;font-size:12px">บัญชีที่มีส่วนต่าง <b>'+nAcct+'</b></span><span class="bkd-cnt" style="cursor:default;padding:5px 10px;font-size:12px">รายการค้างจริง <b>'+R.items.filter(function(x){return x.cat!=='resid';}).length+'</b></span><span class="bkd-cnt" style="cursor:default;padding:5px 10px;font-size:12px">หักล้างกันเอง <b>'+R.nPairs+'</b> คู่</span>'+(R.nAbsorbed?'<span class="bkd-cnt" style="cursor:default;padding:5px 10px;font-size:12px">ตัดออกเพราะยืนยันเองแล้ว <b>'+R.nAbsorbed+'</b> รายการ</span>':'')+'<span class="bkd-cnt" style="cursor:default;padding:5px 10px;font-size:12px">รอแก้วันที่ <b>'+R.dateItems.length+'</b></span>'+(R.usd.length?'<span class="bkd-cnt" style="cursor:default;padding:5px 10px;font-size:12px">USD แลกเงินต้องแก้ <b>'+R.usd.length+'</b></span>':'')+'</div>';
+  h+='<div style="display:flex;gap:8px;flex-wrap:wrap;margin-bottom:12px"><span class="bkd-cnt" style="cursor:default;padding:5px 10px;font-size:12px">บัญชีที่มีส่วนต่าง <b>'+nAcct+'</b></span><span class="bkd-cnt" style="cursor:default;padding:5px 10px;font-size:12px">รายการค้างจริง <b>'+R.items.filter(function(x){return x.cat!=='resid';}).length+'</b></span><span class="bkd-cnt" style="cursor:default;padding:5px 10px;font-size:12px">สุทธิเป็นศูนย์ <b>'+R.nz.length+'</b> รายการ</span><span class="bkd-cnt" style="cursor:default;padding:5px 10px;font-size:12px">หักล้างกันเอง <b>'+R.nPairs+'</b> คู่</span>'+(R.nAbsorbed?'<span class="bkd-cnt" style="cursor:default;padding:5px 10px;font-size:12px">ตัดออกเพราะยืนยันเองแล้ว <b>'+R.nAbsorbed+'</b> รายการ</span>':'')+'<span class="bkd-cnt" style="cursor:default;padding:5px 10px;font-size:12px">รอแก้วันที่ <b>'+R.dateItems.length+'</b></span>'+(R.usd.length?'<span class="bkd-cnt" style="cursor:default;padding:5px 10px;font-size:12px">USD แลกเงินต้องแก้ <b>'+R.usd.length+'</b></span>':'')+'</div>';
   h+='<div style="display:flex;gap:8px;justify-content:flex-end;flex-wrap:wrap;margin-bottom:12px"><span style="font-size:12px;color:var(--muted);align-self:center">สรุป:</span><button class="hbtn hbtn-muted" onclick="dmSimplePrintById(\'reconIssueSummary\')">🖨️ PDF</button><button class="hbtn hbtn-green" onclick="dmSimpleExcelById(\'reconIssueSummary\')">📊 Excel</button><span style="font-size:12px;color:var(--muted);align-self:center;margin-left:10px">รายการละเอียด:</span><button class="hbtn hbtn-muted" title="PDF พิมพ์เฉพาะรายการค้างจริง (+USD แลกเงิน) ส่วน Excel มีทุกหมวด" onclick="dmSimplePrintById(\'reconIssuePrint\')">🖨️ PDF (เฉพาะค้างจริง)</button><button class="hbtn hbtn-green" onclick="dmSimpleExcelById(\'reconIssueDetail\')">📊 Excel</button></div>';
   if(R.summary.length){
     h+='<div class="bkd-h">1) สรุปตามเลขที่บัญชี / เดือน</div><div style="overflow:auto;margin-bottom:14px"><table style="min-width:900px;width:100%"><thead><tr><th>บัญชี</th><th>เดือน</th><th class="right">ยอด SAP</th><th class="right">ยอดธนาคาร</th><th class="right">ส่วนต่าง</th><th class="right">อธิบายแล้ว</th><th class="right">ยังอธิบายไม่ได้</th><th class="right">ระบุรายการได้</th><th class="right">ระบุไม่ได้</th></tr></thead><tbody>'+
@@ -10783,10 +10808,11 @@ function reconIssueReport(){
   h+=secTbl('2ก) ขารับ — เงินเข้า (ค้างจริง ส่งฝ่ายบัญชีบันทึก/ตรวจสอบ)',itIn,true,'รวมขารับ');
   h+=secTbl('2ข) ขาจ่าย — เงินออก (ค้างจริง ส่งฝ่ายบัญชีบันทึก/ตรวจสอบ)',itOut,true,'รวมขาจ่าย');
   h+=secTbl('2ค) ส่วนที่ระบุรายการไม่ได้ (ยอดยกมา/ปัดเศษ/จับคู่ข้ามเดือน)',itRes,true);
-  h+=secTbl('3) รายการที่หักล้างกันเอง (ยอดเท่ากัน คนละฝั่ง ทิศทางเดียวกัน — ไม่กระทบยอดสุทธิ แต่ควรตรวจวันที่/เอกสารซ้ำ)',R.pairs,false);
-  h+=secTbl('4) รอแก้วันที่ใน SAP (ยอดตรงกันแต่คนละวัน — ตารางนับเป็น "อธิบายแล้ว")',R.dateItems,false);
+  h+=secTbl('3) สุทธิเป็นศูนย์ในเดือนนั้น (การ์ดสมุดบัญชีขึ้น "ตรงกัน" — ไม่ต้องบันทึก ตรวจวันที่/เอกสารเท่านั้น)',R.nz,false);
+  h+=secTbl('4) รายการที่หักล้างกันเอง (ยอดเท่ากัน คนละฝั่ง ทิศทางเดียวกัน — ไม่กระทบยอดสุทธิ แต่ควรตรวจวันที่/เอกสารซ้ำ)',R.pairs,false);
+  h+=secTbl('5) รอแก้วันที่ใน SAP (ยอดตรงกันแต่คนละวัน — ตารางนับเป็น "อธิบายแล้ว")',R.dateItems,false);
   if(R.usd.length){
-    h+='<div class="bkd-h">5) บัญชี USD — รายการแลกเงิน/ใบรับ-จ่าย USD ที่ SAP ยังไม่ลงหรือลงไม่ตรง</div><div style="overflow:auto;margin-bottom:14px"><table style="min-width:900px;width:100%"><thead><tr><th>บัญชี</th><th>เดือน</th><th>วันที่</th><th>รายละเอียดสเตทเมนท์</th><th class="right">USD</th><th class="right">บาท</th><th>สถานะ</th><th>แนวทาง</th></tr></thead><tbody>'+
+    h+='<div class="bkd-h">6) บัญชี USD — รายการแลกเงิน/ใบรับ-จ่าย USD ที่ SAP ยังไม่ลงหรือลงไม่ตรง</div><div style="overflow:auto;margin-bottom:14px"><table style="min-width:900px;width:100%"><thead><tr><th>บัญชี</th><th>เดือน</th><th>วันที่</th><th>รายละเอียดสเตทเมนท์</th><th class="right">USD</th><th class="right">บาท</th><th>สถานะ</th><th>แนวทาง</th></tr></thead><tbody>'+
       R.usd.map(function(r){return '<tr><td style="font-size:12px">'+bkDiffEsc(r.code+' — '+r.name)+'</td><td style="font-size:12px">'+bkDiffEsc(ymLabelThai(r.ym))+'</td><td style="font-size:12px">'+bkDiffEsc(r.date)+'</td><td style="font-size:12px">'+bkDiffEsc(r.desc)+'</td><td class="right" style="font-size:12px">'+(r.usd==null?'—':fmtFull(r.usd))+'</td><td class="right" style="font-size:12px">'+(r.thb==null?'—':fmtFull(r.thb))+'</td><td style="font-size:12px">'+bkDiffEsc(r.stTxt)+'</td><td style="font-size:11.5px;color:var(--muted)">'+bkDiffEsc(r.hint)+'</td></tr>';}).join('')+'</tbody></table></div>';
   }
   h+='<div style="font-size:12px;color:var(--muted);line-height:1.7">ผลรวม "ผลต่อส่วนต่าง" ของส่วน 2 (รวมบรรทัด "ส่วนที่ระบุรายการไม่ได้") = ตัวเลขสีแดงล่าสุดของแต่ละบัญชีในตาราง · บวก = ธนาคารมากกว่า SAP · ฝ่ายบัญชีระบุบัญชีคู่เอง ระบบไม่เดาให้</div>';
