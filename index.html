@@ -10691,7 +10691,7 @@ function reconIssueBuild(){
 var RECON_ISSUE=null;
 function reconIssueSideLbl(s){return s==='inSap'?'SAP มี ธนาคารไม่พบ (เงินเข้า)':s==='outSap'?'SAP มี ธนาคารไม่พบ (เงินออก)':s==='inBank'?'ธนาคารมี SAP ไม่พบ (เงินเข้า)':s==='outBank'?'ธนาคารมี SAP ไม่พบ (เงินออก)':'ส่วนที่ระบุรายการไม่ได้';}
 // ---- แยกรายปี: build ครั้งเดียวเก็บใน RECON_ISSUE_RAW แล้วกรองตามปี (ค.ศ.) ตอนแสดงผล ----
-var RECON_ISSUE_RAW=null,RECON_ISSUE_YEAR='all';
+var RECON_ISSUE_RAW=null,RECON_ISSUE_YEAR='all',RECON_ISSUE_MONTH='all';
 function reconIssueYearOf(x){return String((x&&x.ym)||'').slice(0,4);}
 function reconIssueYears(raw){
   var m={};
@@ -10699,6 +10699,20 @@ function reconIssueYears(raw){
   return Object.keys(m).sort();
 }
 function reconIssueYearLbl(y){return y==='all'?'ทุกปี':'ปี '+(parseInt(y,10)+543);}
+function reconIssueMonthOf(x){return String((x&&x.ym)||'').slice(5,7);}
+function reconIssueMonthName(m){return ymLabelThai('2000-'+m).split(' ')[0];}
+// เดือน (01–12) ที่มีข้อมูลในปีที่เลือก
+function reconIssueMonths(raw,y){
+  var m={};
+  ['summary','items','pairs','nz','dateItems','usd'].forEach(function(k){(raw[k]||[]).forEach(function(x){if(y!=='all'&&reconIssueYearOf(x)!==y)return;var mm=reconIssueMonthOf(x);if(/^\d{2}$/.test(mm))m[mm]=1;});});
+  return Object.keys(m).sort();
+}
+function reconIssueScopeLbl(y,m){
+  if(y!=='all'&&m!=='all')return ymLabelThai(y+'-'+m);
+  if(y!=='all')return reconIssueYearLbl(y);
+  if(m!=='all')return 'เดือน '+reconIssueMonthName(m)+' (ทุกปี)';
+  return '';
+}
 // ตารางสรุปรายปี (คำนวณจากข้อมูลดิบ ใช้ในมุมมอง "ทุกปี")
 function reconIssueYearStats(raw){
   var isIn=function(side){return side==='inSap'||side==='inBank';};
@@ -10714,36 +10728,39 @@ function reconIssueYearStats(raw){
       accts:(function(){var m={};it.forEach(function(r){m[r.code]=1;});return Object.keys(m).length;})()};
   });
 }
-function reconIssueFilter(raw,y){
-  if(y==='all'||!y)return raw;
-  var f=function(a){return (a||[]).filter(function(x){return reconIssueYearOf(x)===y;});};
+function reconIssueFilter(raw,y,mo){
+  y=y||'all';mo=mo||'all';
+  if(y==='all'&&mo==='all')return raw;
+  var ok=function(x){return (y==='all'||reconIssueYearOf(x)===y)&&(mo==='all'||reconIssueMonthOf(x)===mo);};
+  var f=function(a){return (a||[]).filter(ok);};
   var R={};for(var k in raw)R[k]=raw[k];
   R.summary=f(raw.summary);R.items=f(raw.items);R.pairs=f(raw.pairs);R.nz=f(raw.nz);R.dateItems=f(raw.dateItems);R.usd=f(raw.usd);
   var pk={};R.pairs.forEach(function(r){pk[r.code+'|'+r.paired]=1;});R.nPairs=Object.keys(pk).length;
   var ac={};R.summary.forEach(function(r){ac[r.code]=1;});R.items.forEach(function(r){ac[r.code]=1;});R.usd.forEach(function(r){ac[r.code]=1;});
   R.accts=Object.keys(ac).sort();
-  R.nAbsorbed=0;           // แยกตามปีไม่ได้ — แสดงเฉพาะมุมมองทุกปี
-  R.year=y;
-  var oth=raw.items.filter(function(r){return r.cat!=='resid'&&reconIssueYearOf(r)!==y;});
+  R.nAbsorbed=0;           // แยกตามปี/เดือนไม่ได้ — แสดงเฉพาะมุมมองทุกปี ทุกเดือน
+  R.year=y;R.month=mo;
+  var oth=raw.items.filter(function(r){return r.cat!=='resid'&&!ok(r);});
   R.otherYears={n:oth.length,eff:oth.reduce(function(t,r){return t+r.eff;},0)};
   return R;
 }
 function reconIssueReport(){
   var R0=reconIssueBuild();
   if(!R0.ok){alert(R0.err);return;}
-  RECON_ISSUE_RAW=R0;RECON_ISSUE_YEAR='all';
+  RECON_ISSUE_RAW=R0;RECON_ISSUE_YEAR='all';RECON_ISSUE_MONTH='all';
   reconIssueRender();
 }
-function reconIssueSetYear(y){RECON_ISSUE_YEAR=y;reconIssueRender();}
+function reconIssueSetYear(y){RECON_ISSUE_YEAR=y;if(RECON_ISSUE_MONTH!=='all'&&reconIssueMonths(RECON_ISSUE_RAW,y).indexOf(RECON_ISSUE_MONTH)<0)RECON_ISSUE_MONTH='all';reconIssueRender();}
+function reconIssueSetMonth(m){RECON_ISSUE_MONTH=m;reconIssueRender();}
 function reconIssueRender(){
-  var R=reconIssueFilter(RECON_ISSUE_RAW,RECON_ISSUE_YEAR);
+  var R=reconIssueFilter(RECON_ISSUE_RAW,RECON_ISSUE_YEAR,RECON_ISSUE_MONTH);
   RECON_ISSUE=R;
   var acctLbl=function(r){return r.code+' — '+r.name+(r.bankNo?' (เลขที่บัญชีธนาคาร '+r.bankNo+')':'');};
-  var titleBase='รายงานส่วนต่าง SAP vs ธนาคาร ที่ยังอธิบายไม่ได้'+(RECON_ISSUE_YEAR!=='all'?' '+reconIssueYearLbl(RECON_ISSUE_YEAR):'')+' (ถึงสิ้นเดือน '+ymLabelThai(bkPrevYm(R.curYm))+')';
+  var titleBase='รายงานส่วนต่าง SAP vs ธนาคาร ที่ยังอธิบายไม่ได้'+(reconIssueScopeLbl(RECON_ISSUE_YEAR,RECON_ISSUE_MONTH)?' '+reconIssueScopeLbl(RECON_ISSUE_YEAR,RECON_ISSUE_MONTH):'')+' (ถึงสิ้นเดือน '+ymLabelThai(bkPrevYm(R.curYm))+')';
   var yrs=reconIssueYears(RECON_ISSUE_RAW);
-  var yrHtml='<div style="display:flex;gap:10px;align-items:center;flex-wrap:wrap;margin-bottom:12px"><label style="font-size:12.5px;color:var(--muted)">แสดงรายงานของ</label><select id="reconIssueYearSel" onchange="reconIssueSetYear(this.value)" style="padding:5px 10px;font-size:12.5px"><option value="all"'+(RECON_ISSUE_YEAR==='all'?' selected':'')+'>ทุกปี</option>'+yrs.map(function(y){return '<option value="'+y+'"'+(RECON_ISSUE_YEAR===y?' selected':'')+'>'+reconIssueYearLbl(y)+'</option>';}).join('')+'</select>'+(RECON_ISSUE_YEAR!=='all'&&R.otherYears&&R.otherYears.n?'<span style="font-size:11.5px;color:var(--muted)">ไม่รวมรายการค้างของปีอื่น '+R.otherYears.n+' รายการ (ผลต่อส่วนต่างรวม '+fmtFull(R.otherYears.eff)+') — ตัวเลข "ยังอธิบายไม่ได้ (สะสม)" ในตารางสรุปเป็นยอดสะสมข้ามปี</span>':'')+'</div>';
+  var yrHtml='<div style="display:flex;gap:10px;align-items:center;flex-wrap:wrap;margin-bottom:12px"><label style="font-size:12.5px;color:var(--muted)">แสดงรายงานของ</label><select id="reconIssueYearSel" onchange="reconIssueSetYear(this.value)" style="padding:5px 10px;font-size:12.5px"><option value="all"'+(RECON_ISSUE_YEAR==='all'?' selected':'')+'>ทุกปี</option>'+yrs.map(function(y){return '<option value="'+y+'"'+(RECON_ISSUE_YEAR===y?' selected':'')+'>'+reconIssueYearLbl(y)+'</option>';}).join('')+'</select><label style="font-size:12.5px;color:var(--muted)">เดือน</label><select id="reconIssueMonthSel" onchange="reconIssueSetMonth(this.value)" style="padding:5px 10px;font-size:12.5px"><option value="all"'+(RECON_ISSUE_MONTH==='all'?' selected':'')+'>ทุกเดือน</option>'+reconIssueMonths(RECON_ISSUE_RAW,RECON_ISSUE_YEAR).map(function(m){return '<option value="'+m+'"'+(RECON_ISSUE_MONTH===m?' selected':'')+'>'+reconIssueMonthName(m)+'</option>';}).join('')+'</select>'+((RECON_ISSUE_YEAR!=='all'||RECON_ISSUE_MONTH!=='all')&&R.otherYears&&R.otherYears.n?'<span style="font-size:11.5px;color:var(--muted)">ไม่รวมรายการค้างของช่วงอื่น '+R.otherYears.n+' รายการ (ผลต่อส่วนต่างรวม '+fmtFull(R.otherYears.eff)+') — ตัวเลข "ยังอธิบายไม่ได้ (สะสม)" ในตารางสรุปเป็นยอดสะสมข้ามเดือน/ปี</span>':'')+'</div>';
   var yrTbl='';
-  if(RECON_ISSUE_YEAR==='all'&&yrs.length){
+  if(RECON_ISSUE_YEAR==='all'&&RECON_ISSUE_MONTH==='all'&&yrs.length){
     var YS=reconIssueYearStats(RECON_ISSUE_RAW);
     yrTbl='<div class="bkd-h">สรุปรายปี (ตามปีที่เกิดรายการ)</div><div style="overflow:auto;margin-bottom:14px"><table style="min-width:760px;width:100%"><thead><tr><th>ปี</th><th class="right">บัญชี</th><th class="right">รายการค้างจริง</th><th class="right">ขารับ (ผลต่อส่วนต่าง)</th><th class="right">ขาจ่าย (ผลต่อส่วนต่าง)</th><th class="right">ส่วนที่ระบุไม่ได้</th><th class="right">สุทธิ</th><th class="right">สุทธิเป็นศูนย์</th><th class="right">รอแก้วันที่</th></tr></thead><tbody>'+YS.map(function(r){return '<tr style="cursor:pointer" onclick="reconIssueSetYear(\''+r.y+'\')" title="กดเพื่อดูเฉพาะปีนี้"><td style="font-size:12px"><b>'+reconIssueYearLbl(r.y)+'</b></td><td class="right" style="font-size:12px">'+r.accts+'</td><td class="right" style="font-size:12px">'+r.n+' <span style="color:var(--muted)">(รับ '+r.nIn+' / จ่าย '+r.nOut+')</span></td><td class="right" style="font-size:12px">'+fmtFull(r.sIn)+'</td><td class="right" style="font-size:12px">'+fmtFull(r.sOut)+'</td><td class="right" style="font-size:12px">'+fmtFull(r.sRes)+'</td><td class="right" style="font-size:12px"><b>'+fmtFull(r.net)+'</b></td><td class="right" style="font-size:12px">'+r.nz+'</td><td class="right" style="font-size:12px">'+r.dt+'</td></tr>';}).join('')+'</tbody></table></div>';
   }
@@ -10834,7 +10851,7 @@ function reconIssueRender(){
   // ---- หน้าจอ ----
   var h='';
   if(!R.summary.length&&!R.usd.length&&!R.cancelled.length){
-    h='<div style="padding:18px;color:var(--green);font-size:13.5px">✅ ไม่พบส่วนต่างที่ยังอธิบายไม่ได้'+(RECON_ISSUE_YEAR!=='all'?' ของ'+reconIssueYearLbl(RECON_ISSUE_YEAR):'')+' ในเดือนก่อนเดือนปัจจุบัน ('+ymLabelThai(R.curYm)+')'+(R.cleared.length?' — มี '+R.cleared.length+' บัญชีที่เคยแดงแต่แก้ไขครบแล้ว':'')+'</div>';
+    h='<div style="padding:18px;color:var(--green);font-size:13.5px">✅ ไม่พบส่วนต่างที่ยังอธิบายไม่ได้'+(reconIssueScopeLbl(RECON_ISSUE_YEAR,RECON_ISSUE_MONTH)?' ของ'+reconIssueScopeLbl(RECON_ISSUE_YEAR,RECON_ISSUE_MONTH):'')+' ในเดือนก่อนเดือนปัจจุบัน ('+ymLabelThai(R.curYm)+')'+(R.cleared.length?' — มี '+R.cleared.length+' บัญชีที่เคยแดงแต่แก้ไขครบแล้ว':'')+'</div>';
     openModal('📋 '+titleBase,yrHtml+h);return;
   }
   var nAcct=R.accts.length;
