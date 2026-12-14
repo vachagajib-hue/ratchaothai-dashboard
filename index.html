@@ -10690,12 +10690,63 @@ function reconIssueBuild(){
 }
 var RECON_ISSUE=null;
 function reconIssueSideLbl(s){return s==='inSap'?'SAP มี ธนาคารไม่พบ (เงินเข้า)':s==='outSap'?'SAP มี ธนาคารไม่พบ (เงินออก)':s==='inBank'?'ธนาคารมี SAP ไม่พบ (เงินเข้า)':s==='outBank'?'ธนาคารมี SAP ไม่พบ (เงินออก)':'ส่วนที่ระบุรายการไม่ได้';}
+// ---- แยกรายปี: build ครั้งเดียวเก็บใน RECON_ISSUE_RAW แล้วกรองตามปี (ค.ศ.) ตอนแสดงผล ----
+var RECON_ISSUE_RAW=null,RECON_ISSUE_YEAR='all';
+function reconIssueYearOf(x){return String((x&&x.ym)||'').slice(0,4);}
+function reconIssueYears(raw){
+  var m={};
+  ['summary','items','pairs','nz','dateItems','usd'].forEach(function(k){(raw[k]||[]).forEach(function(x){var y=reconIssueYearOf(x);if(/^\d{4}$/.test(y))m[y]=1;});});
+  return Object.keys(m).sort();
+}
+function reconIssueYearLbl(y){return y==='all'?'ทุกปี':'ปี '+(parseInt(y,10)+543);}
+// ตารางสรุปรายปี (คำนวณจากข้อมูลดิบ ใช้ในมุมมอง "ทุกปี")
+function reconIssueYearStats(raw){
+  var isIn=function(side){return side==='inSap'||side==='inBank';};
+  return reconIssueYears(raw).map(function(y){
+    var it=raw.items.filter(function(r){return reconIssueYearOf(r)===y;});
+    var core=it.filter(function(r){return r.cat!=='resid';});
+    var sum=function(a){return a.reduce(function(t,r){return t+r.eff;},0);};
+    var inn=core.filter(function(r){return isIn(r.side);}),out=core.filter(function(r){return !isIn(r.side);}),res=it.filter(function(r){return r.cat==='resid';});
+    return {y:y,n:core.length,nIn:inn.length,nOut:out.length,sIn:sum(inn),sOut:sum(out),sRes:sum(res),net:sum(it),
+      nz:raw.nz.filter(function(r){return reconIssueYearOf(r)===y;}).length,
+      dt:raw.dateItems.filter(function(r){return reconIssueYearOf(r)===y;}).length,
+      usd:raw.usd.filter(function(r){return reconIssueYearOf(r)===y;}).length,
+      accts:(function(){var m={};it.forEach(function(r){m[r.code]=1;});return Object.keys(m).length;})()};
+  });
+}
+function reconIssueFilter(raw,y){
+  if(y==='all'||!y)return raw;
+  var f=function(a){return (a||[]).filter(function(x){return reconIssueYearOf(x)===y;});};
+  var R={};for(var k in raw)R[k]=raw[k];
+  R.summary=f(raw.summary);R.items=f(raw.items);R.pairs=f(raw.pairs);R.nz=f(raw.nz);R.dateItems=f(raw.dateItems);R.usd=f(raw.usd);
+  var pk={};R.pairs.forEach(function(r){pk[r.code+'|'+r.paired]=1;});R.nPairs=Object.keys(pk).length;
+  var ac={};R.summary.forEach(function(r){ac[r.code]=1;});R.items.forEach(function(r){ac[r.code]=1;});R.usd.forEach(function(r){ac[r.code]=1;});
+  R.accts=Object.keys(ac).sort();
+  R.nAbsorbed=0;           // แยกตามปีไม่ได้ — แสดงเฉพาะมุมมองทุกปี
+  R.year=y;
+  var oth=raw.items.filter(function(r){return r.cat!=='resid'&&reconIssueYearOf(r)!==y;});
+  R.otherYears={n:oth.length,eff:oth.reduce(function(t,r){return t+r.eff;},0)};
+  return R;
+}
 function reconIssueReport(){
-  var R=reconIssueBuild();
-  if(!R.ok){alert(R.err);return;}
+  var R0=reconIssueBuild();
+  if(!R0.ok){alert(R0.err);return;}
+  RECON_ISSUE_RAW=R0;RECON_ISSUE_YEAR='all';
+  reconIssueRender();
+}
+function reconIssueSetYear(y){RECON_ISSUE_YEAR=y;reconIssueRender();}
+function reconIssueRender(){
+  var R=reconIssueFilter(RECON_ISSUE_RAW,RECON_ISSUE_YEAR);
   RECON_ISSUE=R;
   var acctLbl=function(r){return r.code+' — '+r.name+(r.bankNo?' (เลขที่บัญชีธนาคาร '+r.bankNo+')':'');};
-  var titleBase='รายงานส่วนต่าง SAP vs ธนาคาร ที่ยังอธิบายไม่ได้ (ถึงสิ้นเดือน '+ymLabelThai(bkPrevYm(R.curYm))+')';
+  var titleBase='รายงานส่วนต่าง SAP vs ธนาคาร ที่ยังอธิบายไม่ได้'+(RECON_ISSUE_YEAR!=='all'?' '+reconIssueYearLbl(RECON_ISSUE_YEAR):'')+' (ถึงสิ้นเดือน '+ymLabelThai(bkPrevYm(R.curYm))+')';
+  var yrs=reconIssueYears(RECON_ISSUE_RAW);
+  var yrHtml='<div style="display:flex;gap:10px;align-items:center;flex-wrap:wrap;margin-bottom:12px"><label style="font-size:12.5px;color:var(--muted)">แสดงรายงานของ</label><select id="reconIssueYearSel" onchange="reconIssueSetYear(this.value)" style="padding:5px 10px;font-size:12.5px"><option value="all"'+(RECON_ISSUE_YEAR==='all'?' selected':'')+'>ทุกปี</option>'+yrs.map(function(y){return '<option value="'+y+'"'+(RECON_ISSUE_YEAR===y?' selected':'')+'>'+reconIssueYearLbl(y)+'</option>';}).join('')+'</select>'+(RECON_ISSUE_YEAR!=='all'&&R.otherYears&&R.otherYears.n?'<span style="font-size:11.5px;color:var(--muted)">ไม่รวมรายการค้างของปีอื่น '+R.otherYears.n+' รายการ (ผลต่อส่วนต่างรวม '+fmtFull(R.otherYears.eff)+') — ตัวเลข "ยังอธิบายไม่ได้ (สะสม)" ในตารางสรุปเป็นยอดสะสมข้ามปี</span>':'')+'</div>';
+  var yrTbl='';
+  if(RECON_ISSUE_YEAR==='all'&&yrs.length){
+    var YS=reconIssueYearStats(RECON_ISSUE_RAW);
+    yrTbl='<div class="bkd-h">สรุปรายปี (ตามปีที่เกิดรายการ)</div><div style="overflow:auto;margin-bottom:14px"><table style="min-width:760px;width:100%"><thead><tr><th>ปี</th><th class="right">บัญชี</th><th class="right">รายการค้างจริง</th><th class="right">ขารับ (ผลต่อส่วนต่าง)</th><th class="right">ขาจ่าย (ผลต่อส่วนต่าง)</th><th class="right">ส่วนที่ระบุไม่ได้</th><th class="right">สุทธิ</th><th class="right">สุทธิเป็นศูนย์</th><th class="right">รอแก้วันที่</th></tr></thead><tbody>'+YS.map(function(r){return '<tr style="cursor:pointer" onclick="reconIssueSetYear(\''+r.y+'\')" title="กดเพื่อดูเฉพาะปีนี้"><td style="font-size:12px"><b>'+reconIssueYearLbl(r.y)+'</b></td><td class="right" style="font-size:12px">'+r.accts+'</td><td class="right" style="font-size:12px">'+r.n+' <span style="color:var(--muted)">(รับ '+r.nIn+' / จ่าย '+r.nOut+')</span></td><td class="right" style="font-size:12px">'+fmtFull(r.sIn)+'</td><td class="right" style="font-size:12px">'+fmtFull(r.sOut)+'</td><td class="right" style="font-size:12px">'+fmtFull(r.sRes)+'</td><td class="right" style="font-size:12px"><b>'+fmtFull(r.net)+'</b></td><td class="right" style="font-size:12px">'+r.nz+'</td><td class="right" style="font-size:12px">'+r.dt+'</td></tr>';}).join('')+'</tbody></table></div>';
+  }
   // ---- ตารางสรุป (Excel/PDF) ----
   var sumTot=0;
   var sumRows=R.summary.slice().sort(function(a,b){return a.code<b.code?-1:a.code>b.code?1:(a.ym<b.ym?-1:1);});
@@ -10783,11 +10834,12 @@ function reconIssueReport(){
   // ---- หน้าจอ ----
   var h='';
   if(!R.summary.length&&!R.usd.length&&!R.cancelled.length){
-    h='<div style="padding:18px;color:var(--green);font-size:13.5px">✅ ไม่พบส่วนต่างที่ยังอธิบายไม่ได้ในเดือนก่อนเดือนปัจจุบัน ('+ymLabelThai(R.curYm)+')'+(R.cleared.length?' — มี '+R.cleared.length+' บัญชีที่เคยแดงแต่แก้ไขครบแล้ว':'')+'</div>';
-    openModal('📋 '+titleBase,h);return;
+    h='<div style="padding:18px;color:var(--green);font-size:13.5px">✅ ไม่พบส่วนต่างที่ยังอธิบายไม่ได้'+(RECON_ISSUE_YEAR!=='all'?' ของ'+reconIssueYearLbl(RECON_ISSUE_YEAR):'')+' ในเดือนก่อนเดือนปัจจุบัน ('+ymLabelThai(R.curYm)+')'+(R.cleared.length?' — มี '+R.cleared.length+' บัญชีที่เคยแดงแต่แก้ไขครบแล้ว':'')+'</div>';
+    openModal('📋 '+titleBase,yrHtml+h);return;
   }
   var nAcct=R.accts.length;
   var clrHtml=R.cleared.length?'<div style="font-size:12px;color:var(--green);margin-bottom:10px;line-height:1.7">✅ ตัดออกจากรายงานเพราะแก้ไขครบแล้ว (ส่วนต่างที่ยังอธิบายไม่ได้ ณ '+bkDiffEsc(ymLabelThai(R.cleared[0].lastYm))+' น้อยกว่า 1 บาท) '+R.cleared.length+' บัญชี: '+R.cleared.map(function(c){return bkDiffEsc(c.code+' '+c.name);}).join(' · ')+'</div>':'';
+  h+=yrHtml+yrTbl;
   h+=clrHtml;
   if(R.cancelled.length)h+='<div style="border:1.5px solid var(--red);background:rgba(224,92,92,0.08);padding:10px 14px;margin-bottom:12px;font-size:12.5px;line-height:1.8"><b style="color:var(--red)">⚠️ บัญชีที่ยกเลิกใน SAP แล้วแต่ธนาคารยังมียอด — ต้องตรวจสอบก่อน (ไม่ลงรายการรายใบ)</b><br>'+R.cancelled.map(function(r){return bkDiffEsc(r.code+' — '+r.name+(r.bankNo?' (บัญชีธนาคาร '+r.bankNo+')':''))+' · ยอดธนาคาร '+(r.bank==null?'—':fmtFull(r.bank))+' · ยอด SAP '+(r.sap==null?'—':fmtFull(r.sap))+' · ส่วนต่างสะสม <b>'+fmtFull(r.un)+'</b> ณ '+bkDiffEsc(ymLabelThai(r.ym));}).join('<br>')+'</div>';
   h+='<div style="font-size:12.5px;color:var(--muted);margin-bottom:10px;line-height:1.7">เฉพาะบัญชี/เดือนที่ยังเป็นสีแดงก่อนเดือนปัจจุบัน ('+ymLabelThai(R.curYm)+' ไม่รวม) และมีสเตทเมนท์ธนาคารอัปโหลดแล้ว · ตัวเลขสีแดงในตารางเป็นยอดสะสม จึงแสดงเดือนที่รายการเกิดจริงแยกไว้ · รายการที่ยืนยันเองแล้วว่าตรงกันไม่แสดง</div>';
