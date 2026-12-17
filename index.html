@@ -10736,7 +10736,13 @@ function reconIssueScopeLbl(ys,ms){   // ys/ms: null = ทั้งหมด ห
   if(yk.length===1&&mk.length===1)return ymLabelThai(yk[0]+'-'+mk[0]);
   var a=[];
   if(yk.length)a.push('ปี '+yk.map(function(y){return parseInt(y,10)+543;}).join(', '));
-  if(mk.length)a.push('เดือน '+(mk.length<=4?mk.map(reconIssueMonthName).join(', '):mk.length+' เดือน'));
+  if(mk.length){
+    var mn=mk.map(function(x){return parseInt(x,10);}).sort(function(p,q){return p-q;});
+    var contig=mn.every(function(v,i){return i===0||v===mn[i-1]+1;});
+    if(mk.length<=4)a.push('เดือน '+mk.map(reconIssueMonthName).join(', '));
+    else if(contig)a.push('เดือน '+reconIssueMonthName(mk[0])+' – '+reconIssueMonthName(mk[mk.length-1])+' (รวม '+mk.length+' เดือน)');
+    else a.push('เลือก '+mk.length+' เดือน');   // เดิมขึ้น "เดือน 10 เดือน" ซ้ำคำ
+  }
   return a.join(' ');
 }
 // ตารางสรุปรายปี (คำนวณจากข้อมูลดิบ ใช้ในมุมมอง "ทุกปี")
