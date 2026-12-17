@@ -370,6 +370,7 @@ body.viewer-mode a[href*="docs.google.com/spreadsheets"]{display:none!important;
 <div class="tab" onclick="switchTab(11)">&#129534; เช็คจ่ายรอผ่าน</div>
 <div class="tab" onclick="switchTab(12)">&#129689; แผนแบ่งชำระเจ้าหนี้</div>
 <div class="tab" onclick="switchTab(13)">&#128209; งบทดลอง</div>
+<div class="tab" onclick="switchTab(14)">&#129534; ใบมัดจำ DT</div>
 </div>
 <div class="filter-bar">
 <span class="filter-label">&#128197; กรองช่วงเวลา:</span>
@@ -701,6 +702,9 @@ tr.cov-hl td{background:rgba(224,92,92,.08)}.cov-st{font-size:11.5px;font-weight
 </div>
 <div class="page" id="page13">
 <div id="tbRoot"><div class="info-box blue">&#9203; กำลังเตรียมหน้างบทดลอง…</div></div>
+</div>
+<div class="page" id="page14">
+<div id="dtpRoot"><div class="info-box blue">&#9203; กำลังเตรียมหน้าใบมัดจำ DT…</div></div>
 </div>
 
 </div>
@@ -12014,12 +12018,13 @@ function switchTab(i){
   if(i===2){try{renderApCat();}catch(e){}}
   if(i===8){try{bkPopulate();}catch(e){console.error(e);}}
   var bbk=document.getElementById('bkBackRecon');if(bbk&&i!==8)bbk.style.display='none';
-  var fb=document.querySelector('.filter-bar');if(fb)fb.style.display=((i===9||i===10||i===11||i===12||i===13)?'none':'');
+  var fb=document.querySelector('.filter-bar');if(fb)fb.style.display=((i===9||i===10||i===11||i===12||i===13||i===14)?'none':'');
   if(i===9){try{dueEnter();}catch(e){console.error(e);}}
   if(i===10){try{mxEnter();}catch(e){console.error(e);}}
   if(i===11){try{chqEnter();}catch(e){console.error(e);}}
   if(i===12){try{ppEnter();}catch(e){console.error(e);}}
   if(i===13){try{tbEnter();}catch(e){console.error(e);}}
+  if(i===14){try{dtpEnter();}catch(e){console.error(e);}}
 }
 
 // ============================================================================
@@ -12966,6 +12971,358 @@ function chqRender(){
   root.innerHTML=bar+alert+kpis+noteHtml+sum+det;
   var ex=document.getElementById('chqExp');if(ex)ex.innerHTML=dmExportBtns('chqList');
   if(CHQ.q)chqApplyQ();
+}
+
+// ============================================================================
+// หน้า "ใบมัดจำเจ้าหนี้ (DT)" (tab 14) — ใบมัดจำเจ้าหนี้ (A/P Down Payment Invoice, Series ขึ้นต้น DT) จ่ายแล้วหรือยัง (เพิ่ม 17 ธ.ค. 2569)
+// ข้อมูล: ชีต Q30 (ไฟล์ SQL: Q30_DT_PAYMENT_v4.sql) แถวละ 1 ใบ DT อ่านตามชื่อหัวคอลัมน์ (ไม่ผูกตำแหน่ง)
+//   DT_DocNum, Posting Date, Customer/Vendor Code, Customer/Vendor Name, Document Total, Paid to Date, PayDocNum, PayDate,
+//   Paid to Invoice, PayStatus, CreditMemoNo, CreditMemoDate, CreditMemoAmt, Document Status, Diff, PayCount
+//   (รองรับคิวรีรุ่นเก่า v2/v3 ที่ไม่มีคอลัมน์ใบลดหนี้ — จะแจ้งเตือนในหน้า)
+// สถานะ (PayStatus ในชีต → รหัสในหน้านี้)
+//   จ่ายแล้ว → paid · จ่ายแล้ว-ยอดตัดไม่ครบ → partial · ตัดด้วยใบลดหนี้ → cm · จ่ายแล้ว-ไม่พบใบจ่าย → nolink · ยังไม่จ่าย → unpaid
+// หมายเหตุสำคัญ: "ตัดด้วยใบลดหนี้" = SAP ถือว่า DT ถูกตัดยอดแล้วด้วย A/P Credit Memo ไม่ใช่การจ่ายเงินออกจริง → ไม่รวมเป็น "จ่ายแล้ว"
+// ถ้า DT เดียวมีหลายแถวในชีต (คิวรี v2) จะรวมเป็นแถวเดียว โดยเลือกแถวที่มีเลข Outgoing/ใบลดหนี้ก่อน
+// โหลดเมื่อเปิดแท็บครั้งแรกเท่านั้น (ไม่ทำให้หน้าแรกช้าลง) · ส่งออก Excel (2 ชีต) และ PDF ตามตัวกรองที่เลือก
+// ============================================================================
+var DTP={loaded:false,loading:false,fail:'',rows:[],nRaw:0,dups:0,hasCm:false,sheet:'',years:null,months:null,st:null,q:'',sort:'date',limit:300,perOpen:false,maxDk:0};
+var DTP_NAMES=['Q30','Q30_DT_PAYMENT','Q30_DT_DOWNPAYMENT','Q30_DT'];
+var DTP_ST=[
+  {k:'paid',   t:'จ่ายแล้ว',              c:'green',d:'พบ Outgoing Payment ที่ใช้งานอยู่ และยอดที่ตัดไม่ต่ำกว่า 90% ของยอดเอกสาร (ส่วนต่างเล็กน้อยมักเป็นภาษีหัก ณ ที่จ่าย)'},
+  {k:'partial',t:'จ่ายแล้ว-ยอดตัดไม่ครบ', c:'gold', d:'พบ Outgoing แต่ยอดที่ตัดต่ำกว่า 90% ของยอดเอกสาร — ดูคอลัมน์ใบลดหนี้/ส่วนต่างประกอบ'},
+  {k:'cm',     t:'ตัดด้วยใบลดหนี้',        c:'blue', d:'ไม่พบ Outgoing แต่ SAP ตัดยอดด้วยใบลดหนี้ซื้อ (A/P Credit Memo) — ไม่ใช่การจ่ายเงินออกจริง'},
+  {k:'nolink', t:'ไม่พบเอกสารตัดยอด',      c:'red',  d:'SAP ขึ้นว่าจ่ายแล้ว (Paid to Date > 0) แต่ไม่พบทั้ง Outgoing และใบลดหนี้ — ต้องให้บัญชีตรวจ'},
+  {k:'unpaid', t:'ยังไม่จ่าย',             c:'gold', d:'Paid to Date = 0 ยังไม่มีการจ่ายหรือตัดยอด'}
+];
+var DTP_STK={};DTP_ST.forEach(function(s){DTP_STK[s.k]=s;});
+var DTP_PRESETS=[{id:'all',t:'ทั้งหมด',st:null},{id:'paid',t:'เฉพาะจ่ายแล้ว (มี Outgoing)',st:['paid','partial']},{id:'unpaid',t:'เฉพาะยังไม่จ่าย',st:['unpaid']},{id:'check',t:'ต้องตรวจ',st:['nolink','partial']},{id:'cm',t:'ตัดด้วยใบลดหนี้',st:['cm']}];
+var DTP_MN=['','มกราคม','กุมภาพันธ์','มีนาคม','เมษายน','พฤษภาคม','มิถุนายน','กรกฎาคม','สิงหาคม','กันยายน','ตุลาคม','พฤศจิกายน','ธันวาคม'];
+var DTP_OLD=30;   // ยังไม่จ่ายเกิน N วัน = เน้นสีแดง
+var DTP_COLMAP={dt:['dtdocnum','docnum','dtno'],date:['postingdate','docdate'],vcode:['customervendorcode','cardcode','vendorcode'],vname:['customervendorname','cardname','vendorname'],
+  total:['documenttotal','doctotal'],ptd:['paidtodate'],pdoc:['paydocnum','paymentdocnum'],pdate:['paydate','paymentdate'],pinv:['paidtoinvoice','paidamount'],st:['paystatus'],
+  cmno:['creditmemono'],cmdate:['creditmemodate'],cmamt:['creditmemoamt'],dst:['documentstatus','docstatus'],diff:['diff'],pcnt:['paycount']};
+function dtpNum(v){if(v==null||v==='')return 0;if(typeof v==='number')return v;var n=parseFloat(String(v).replace(/[,\s]/g,''));return isNaN(n)?0:n;}
+function dtpNorm(c){return String(c==null?'':c).toLowerCase().replace(/[^a-z0-9]/g,'');}
+function dtpTxt(v){var s=String(v==null?'':v).trim();return s==='0'?'':s;}
+function dtpStKey(o){
+  var t=o.stTxt;
+  if(t){
+    if(/ยังไม่จ่าย/.test(t))return 'unpaid';
+    if(/ลดหนี้/.test(t))return 'cm';
+    if(/ยอดตัดไม่ครบ|ตัดไม่ครบ/.test(t))return 'partial';
+    if(/ไม่พบ/.test(t))return 'nolink';
+    if(/จ่ายแล้ว/.test(t))return 'paid';
+  }
+  if(o.pdoc)return 'paid';
+  if(o.cmno||o.cmamt>0)return 'cm';
+  return o.ptd>0?'nolink':'unpaid';
+}
+function dtpRank(o){return o.pdoc?3:(o.cmno||o.cmamt>0?2:(o.ptd>0?1:0));}
+function dtpDaysFrom(dk){
+  if(!dk)return null;var n=new Date(),a=Date.UTC(n.getFullYear(),n.getMonth(),n.getDate()),b=Date.UTC(Math.floor(dk/10000),Math.floor(dk/100)%100-1,dk%100);
+  return Math.round((a-b)/86400000);
+}
+function dtpParse(res){
+  var rawCols=(res.cols||[]).map(function(c){return String(c==null?'':c).trim();});
+  var cols=rawCols.map(dtpNorm),ix={};
+  Object.keys(DTP_COLMAP).forEach(function(k){ix[k]=-1;DTP_COLMAP[k].forEach(function(a){if(ix[k]<0){var p=cols.indexOf(a);if(p>=0)ix[k]=p;}});});
+  var bad=['dt','date','total','vname'].filter(function(k){return ix[k]<0;});
+  if((res.rows||[]).length&&bad.length)throw new Error('หัวคอลัมน์ในชีตไม่ตรง (ไม่พบ: '+bad.map(function(k){return DTP_COLMAP[k][0];}).join(', ')+') — หัวคอลัมน์ที่อ่านได้: ['+rawCols.slice(0,10).map(function(c){return c||'(ว่าง)';}).join(' | ')+']');
+  DTP.hasCm=ix.cmno>=0||ix.cmamt>=0;
+  var g=function(r,k){if(ix[k]<0)return '';var v=r[ix[k]];return v==null?'':v;};
+  var map={},order=[],dups=0,maxDk=0;
+  (res.rows||[]).forEach(function(r){
+    var dt=String(g(r,'dt')).trim();if(!dt)return;
+    var o={dt:dt,dk:dueKeyDate(g(r,'date')),vcode:String(g(r,'vcode')).trim(),vname:String(g(r,'vname')).trim(),total:dtpNum(g(r,'total')),ptd:dtpNum(g(r,'ptd')),
+      pdoc:dtpTxt(g(r,'pdoc')),pdk:dueKeyDate(g(r,'pdate')),pinv:dtpNum(g(r,'pinv')),stTxt:String(g(r,'st')).trim(),
+      cmno:dtpTxt(g(r,'cmno')),cmdk:dueKeyDate(g(r,'cmdate')),cmamt:dtpNum(g(r,'cmamt')),dst:String(g(r,'dst')).trim(),pcnt:parseInt(g(r,'pcnt'),10)||0};
+    o.k=dtpStKey(o);
+    o.diff=ix.diff>=0?dtpNum(g(r,'diff')):(o.total-o.pinv-o.cmamt);
+    if(map[dt]){dups++;if(dtpRank(o)>dtpRank(map[dt]))map[dt]=o;}else{map[dt]=o;order.push(dt);}
+  });
+  var today=projTodayKey();
+  var out=order.map(function(k){
+    var o=map[k];
+    o.y=o.dk?String(Math.floor(o.dk/10000)):'';
+    o.m=o.dk?('0'+(Math.floor(o.dk/100)%100)).slice(-2):'';
+    o.ym=o.y?o.y+'-'+o.m:'';
+    o.age=(o.k==='unpaid')?dtpDaysFrom(o.dk):null;
+    o.hay=(o.dt+' '+o.vcode+' '+o.vname+' '+o.pdoc+' '+o.cmno).toLowerCase();
+    if(o.dk&&o.dk>maxDk)maxDk=o.dk;
+    return o;
+  });
+  DTP.dups=dups;DTP.nRaw=(res.rows||[]).length;DTP.maxDk=maxDk;
+  return out;
+}
+async function dtpLoad(force){
+  if(DTP.loading)return;
+  if(DTP.loaded&&!force)return;
+  DTP.loading=true;DTP.loaded=false;DTP.fail='';
+  try{dtpRender();}catch(e){}
+  try{
+    var res=null,nf=false;
+    for(var i=0;i<DTP_NAMES.length&&!res;i++){
+      try{res=await fetchSheet(DTP_NAMES[i]);DTP.sheet=DTP_NAMES[i];}
+      catch(e){var m=String((e&&e.message)||e);if(/Sheet not found/i.test(m)){nf=true;continue;}DTP.fail=m;break;}
+    }
+    if(res){DTP.fail='';try{DTP.rows=dtpParse(res);DTP.loaded=true;}catch(e){DTP.fail=String((e&&e.message)||e);DTP.rows=[];}}
+    else if(!DTP.fail&&nf)DTP.fail='Sheet not found: '+DTP_NAMES[0];
+  }catch(e){console.error('dtpLoad',e);DTP.fail=String((e&&e.message)||e);}
+  DTP.loading=false;
+  try{dtpRender();}catch(e){console.error(e);}
+}
+function dtpEnter(){if(!DTP.loaded&&!DTP.loading)dtpLoad();else dtpRender();}
+// ---------- ตัวกรอง ----------
+function dtpFilter(rows,o){
+  var q=String(o.q||'').trim().toLowerCase();
+  return rows.filter(function(r){
+    if(o.years&&!o.years[r.y])return false;
+    if(o.months&&!o.months[r.m])return false;
+    if(o.st&&!o.st[r.k])return false;
+    if(q&&r.hay.indexOf(q)<0)return false;
+    return true;
+  });
+}
+function dtpYears(){var s={};DTP.rows.forEach(function(r){if(r.y)s[r.y]=1;});return Object.keys(s).sort();}
+function dtpMonths(){var s={};DTP.rows.forEach(function(r){if(r.m&&(!DTP.years||DTP.years[r.y]))s[r.m]=1;});return Object.keys(s).sort();}
+function dtpPruneMonths(){
+  if(!DTP.months)return;var av=dtpMonths(),m={};
+  Object.keys(DTP.months).forEach(function(k){if(av.indexOf(k)>=0)m[k]=1;});
+  DTP.months=Object.keys(m).length?m:null;
+}
+function dtpTogglePer(kind,key,on){
+  var isY=(kind==='y'),all=isY?dtpYears():dtpMonths(),cur=isY?DTP.years:DTP.months,sel={};
+  if(cur){for(var k in cur)sel[k]=1;}else{all.forEach(function(c){sel[c]=1;});}
+  if(on)sel[key]=1;else delete sel[key];
+  var res=all.every(function(c){return sel[c];})?null:sel;
+  if(isY){DTP.years=res;dtpPruneMonths();}else DTP.months=res;
+  DTP.limit=300;dtpRender();
+}
+function dtpPerAll(kind,on){
+  if(kind==='y'){DTP.years=on?null:{};if(on)dtpPruneMonths();}else DTP.months=on?null:{};
+  DTP.limit=300;dtpRender();
+}
+function dtpToggleSt(k,on){
+  var sel={};
+  if(DTP.st){for(var x in DTP.st)sel[x]=1;}else{DTP_ST.forEach(function(s){sel[s.k]=1;});}
+  if(on)sel[k]=1;else delete sel[k];
+  DTP.st=DTP_ST.every(function(s){return sel[s.k];})?null:sel;
+  DTP.limit=300;dtpRender();
+}
+function dtpPreset(id){
+  var p=DTP_PRESETS.filter(function(x){return x.id===id;})[0];if(!p)return;
+  if(!p.st)DTP.st=null;else{var s={};p.st.forEach(function(k){s[k]=1;});DTP.st=s;}
+  DTP.limit=300;dtpRender();
+}
+function dtpPresetActive(){
+  for(var i=0;i<DTP_PRESETS.length;i++){
+    var p=DTP_PRESETS[i];
+    if(!p.st){if(!DTP.st)return p.id;continue;}
+    if(DTP.st&&Object.keys(DTP.st).length===p.st.length&&p.st.every(function(k){return DTP.st[k];}))return p.id;
+  }
+  return '';
+}
+function dtpOnly(k){var s={};s[k]=1;DTP.st=s;DTP.limit=300;dtpRender();}
+function dtpSetQ(v){DTP.q=String(v||'');DTP.limit=300;clearTimeout(dtpSetQ._t);dtpSetQ._t=setTimeout(dtpRenderBody,180);}
+function dtpSetSort(v){DTP.sort=v;dtpRenderBody();}
+function dtpMore(){DTP.limit+=300;dtpRenderBody();}
+function dtpPerOpen(o){DTP.perOpen=!!o;}
+// ---------- ตัวช่วยจัดรูปแบบ ----------
+function dtpMd(n){return Math.abs(n)<0.005?'—':fmtFull(n);}
+function dtpScope(){
+  var yrs=dtpYears(),mths=dtpMonths();
+  var y=DTP.years?yrs.filter(function(v){return DTP.years[v];}).map(function(v){return String(+v+543);}).join(', ')||'ไม่ได้เลือก':'ทุกปี';
+  var m=DTP.months?mths.filter(function(v){return DTP.months[v];}).map(function(v){return DTP_MN[+v].slice(0,3)+(DTP_MN[+v].length>3&&+v!==6&&+v!==7?'.':'');}).join(' ')||'ไม่ได้เลือก':'ทุกเดือน';
+  var s=DTP.st?DTP_ST.filter(function(x){return DTP.st[x.k];}).map(function(x){return x.t;}).join(', ')||'ไม่ได้เลือก':'ทุกสถานะ';
+  return 'ปี (พ.ศ.): '+y+' · เดือน: '+m+' · สถานะ: '+s+(DTP.q.trim()?' · ค้นหา: "'+DTP.q.trim()+'"':'');
+}
+function dtpAgg(rows){
+  var A={n:0,total:0,pinv:0,cm:0,diff:0,by:{}};
+  DTP_ST.forEach(function(s){A.by[s.k]={n:0,total:0,pinv:0,cm:0,old:0,oldAmt:0};});
+  rows.forEach(function(r){
+    var b=A.by[r.k];b.n++;b.total+=r.total;b.pinv+=r.pinv;b.cm+=r.cmamt;
+    if(r.k==='unpaid'&&r.age!=null&&r.age>DTP_OLD){b.old++;b.oldAmt+=r.total;}
+    A.n++;A.total+=r.total;A.pinv+=r.pinv;A.cm+=r.cmamt;
+  });
+  return A;
+}
+function dtpSortRows(rows){
+  var a=rows.slice(),s=DTP.sort;
+  if(s==='amt')a.sort(function(x,y){return y.total-x.total||(y.dk||0)-(x.dk||0);});
+  else if(s==='age')a.sort(function(x,y){var ax=x.k==='unpaid'?1:0,ay=y.k==='unpaid'?1:0;return ay-ax||(x.dk||0)-(y.dk||0);});
+  else if(s==='vendor')a.sort(function(x,y){return String(x.vname).localeCompare(String(y.vname),'th')||(y.dk||0)-(x.dk||0);});
+  else a.sort(function(x,y){return (y.dk||0)-(x.dk||0)||String(y.dt).localeCompare(String(x.dt));});
+  return a;
+}
+function dtpBadge(k){var s=DTP_STK[k];return '<span class="badge badge-'+s.c+'" title="'+projEsc(s.d)+'">'+projEsc(s.t)+'</span>';}
+function dtpMonthRows(rows){
+  var map={};
+  rows.forEach(function(r){
+    var key=r.ym||'0000-00';
+    var o=map[key]||(map[key]={ym:key,n:0,total:0,paid:0,cm:0,chk:0,unpaid:0,nPaid:0,nCm:0,nChk:0,nUn:0});
+    o.n++;o.total+=r.total;
+    if(r.k==='paid'||r.k==='partial'){o.paid+=r.total;o.nPaid++;}
+    else if(r.k==='cm'){o.cm+=r.total;o.nCm++;}
+    else if(r.k==='nolink'){o.chk+=r.total;o.nChk++;}
+    else{o.unpaid+=r.total;o.nUn++;}
+  });
+  return Object.keys(map).sort().reverse().map(function(k){return map[k];});
+}
+function dtpMonthLbl(ym){if(!ym||ym==='0000-00')return 'ไม่ทราบวันที่';var p=ym.split('-');return DTP_MN[+p[1]]+' '+(+p[0]+543);}
+function dtpTopVendors(rows,n){
+  var map={};
+  rows.forEach(function(r){
+    if(r.k!=='unpaid')return;
+    var key=r.vcode||r.vname;
+    var o=map[key]||(map[key]={code:r.vcode,name:r.vname,n:0,total:0,age:0});
+    o.n++;o.total+=r.total;if(r.age!=null&&r.age>o.age)o.age=r.age;
+  });
+  return Object.keys(map).map(function(k){return map[k];}).sort(function(a,b){return b.total-a.total;}).slice(0,n);
+}
+// ---------- หน้าจอ ----------
+function dtpRender(){
+  var root=document.getElementById('dtpRoot');if(!root)return;
+  var bar='<div style="display:flex;gap:8px;flex-wrap:wrap;align-items:center;margin-bottom:14px;padding:10px 12px;border:1px solid var(--border);border-radius:8px;background:rgba(255,255,255,0.03)">'+
+    '<span style="font-size:12px;color:var(--muted);font-weight:600">📋 ใบมัดจำเจ้าหนี้ (DT) — จ่ายแล้วหรือยัง พร้อมเลขที่ Outgoing Payment</span>'+
+    '<button class="hbtn hbtn-muted" style="margin-left:auto" onclick="dtpLoad(true)">🔄 โหลดข้อมูลใหม่</button></div>';
+  if(DTP.loading){root.innerHTML=bar+'<div class="info-box blue">⏳ กำลังโหลดข้อมูลจากชีต Q30…</div>';return;}
+  if(!DTP.loaded){
+    var nf=/Sheet not found/i.test(DTP.fail);
+    root.innerHTML=bar+'<div class="info-box gold"><div class="info-box-title">'+(nf?'ยังไม่พบแท็บ Q30 ใน Google Sheet':'โหลดข้อมูลใบมัดจำไม่สำเร็จ')+'</div>'+
+      (nf?'วิธีเริ่มใช้งาน: (1) รันคิวรี Q30 (ไฟล์ Q30_DT_PAYMENT_v4.sql) ใน SAP Query Generator (2) คัดลอกผลลัพธ์ <b>พร้อมแถวหัวคอลัมน์</b> วางที่แท็บใหม่ชื่อ <b>Q30</b> ใน Google Sheet เดียวกับ Q01–Q29 (3) กด 🔄 โหลดข้อมูลใหม่':projEsc(DTP.fail||'ไม่ทราบสาเหตุ')+'<br>ตรวจชื่อแท็บและหัวคอลัมน์ในชีต แล้วกด 🔄 โหลดข้อมูลใหม่')+'</div>';
+    return;
+  }
+  if(!DTP.rows.length){root.innerHTML=bar+'<div class="info-box blue">ชีต Q30 ไม่มีข้อมูล</div>';return;}
+  var notes=[];
+  notes.push('ข้อมูลใบมัดจำ DT จำนวน <b>'+DTP.rows.length.toLocaleString('th-TH')+'</b> ใบ (ใบล่าสุดลงวันที่ '+dueFmtKey(DTP.maxDk)+')'+(DTP.sheet&&DTP.sheet!=='Q30'?' · อ่านจากแท็บ '+projEsc(DTP.sheet):''));
+  if(DTP.dups>0)notes.push('⚠ ชีตมีแถวซ้ำ '+DTP.dups+' แถว (DT ใบเดียวออกหลายแถว) — รวมเป็นแถวเดียวแล้ว โดยเลือกแถวที่มีเลข Outgoing/ใบลดหนี้ก่อน แนะนำให้รันคิวรี Q30 v4 แล้ววางทับชีต');
+  if(!DTP.hasCm)notes.push('<span style="color:var(--gold2)">⚠ ชีตนี้เป็นคิวรีรุ่นเก่า ไม่มีคอลัมน์ใบลดหนี้ — DT ที่ตัดด้วยใบลดหนี้จะแสดงเป็น "ไม่พบเอกสารตัดยอด" ให้รันคิวรี Q30 v4</span>');
+  var noteHtml='<div class="info-box blue" style="font-size:12.5px;line-height:1.7">'+notes.join('<br>')+'<br><span style="color:var(--muted)">"ตัดด้วยใบลดหนี้" ไม่ใช่การจ่ายเงินออกจริง จึงแยกจาก "จ่ายแล้ว" · ส่วนต่างเล็กน้อยในรายการที่จ่ายแล้วมักเป็นภาษีหัก ณ ที่จ่าย (ยังไม่ได้ยืนยันรายใบ)</span></div>';
+  // ---- แผงตัวกรอง ----
+  var yrs=dtpYears(),mths=dtpMonths();
+  var perRow=function(lbl,kind,list,labelFn,cur){
+    return '<div style="display:flex;gap:6px 12px;align-items:center;flex-wrap:wrap;margin:8px 0"><span style="font-size:12.5px;color:var(--muted);min-width:40px">'+lbl+'</span><button class="hbtn hbtn-muted" onclick="dtpPerAll(\''+kind+'\',true)">เลือกทั้งหมด</button><button class="hbtn hbtn-muted" onclick="dtpPerAll(\''+kind+'\',false)">ล้างทั้งหมด</button>'+
+      list.map(function(v){return '<label style="font-size:12.5px;display:flex;gap:4px;align-items:center;cursor:pointer"><input type="checkbox" '+((!cur||cur[v])?'checked ':'')+'onchange="dtpTogglePer(\''+kind+'\',\''+v+'\',this.checked)">'+labelFn(v)+'</label>';}).join('')+'</div>';
+  };
+  var perLbl=(DTP.years||DTP.months)?dtpScope().split(' · ').slice(0,2).join(' · '):'ทุกปี · ทุกเดือน';
+  var perBox='<details'+(DTP.perOpen?' open':'')+' ontoggle="dtpPerOpen(this.open)" style="margin-bottom:10px;border:1px solid var(--border);border-radius:6px;padding:6px 10px"><summary style="cursor:pointer;font-size:12.5px"><span style="color:var(--muted)">เลือกช่วงเวลา (ตามวันที่ลง DT):</span> <b>'+projEsc(perLbl)+'</b></summary>'+
+    perRow('ปี (พ.ศ.)','y',yrs,function(y){return String(+y+543);},DTP.years)+perRow('เดือน','m',mths,function(m){return DTP_MN[+m];},DTP.months)+'</details>';
+  var act=dtpPresetActive();
+  var presets='<div style="display:flex;gap:8px;flex-wrap:wrap;align-items:center;margin-bottom:8px"><span style="font-size:12.5px;color:var(--muted)">แสดง:</span>'+
+    DTP_PRESETS.map(function(p){return '<button class="hbtn '+(act===p.id?'hbtn-gold':'hbtn-muted')+'" onclick="dtpPreset(\''+p.id+'\')">'+p.t+'</button>';}).join('')+'</div>'+
+    '<div style="display:flex;gap:6px 14px;flex-wrap:wrap;align-items:center;margin-bottom:10px"><span style="font-size:12.5px;color:var(--muted)">สถานะ:</span>'+
+    DTP_ST.map(function(s){return '<label style="font-size:12.5px;display:flex;gap:4px;align-items:center;cursor:pointer" title="'+projEsc(s.d)+'"><input type="checkbox" '+((!DTP.st||DTP.st[s.k])?'checked ':'')+'onchange="dtpToggleSt(\''+s.k+'\',this.checked)">'+projEsc(s.t)+'</label>';}).join('')+'</div>';
+  var srch='<div style="display:flex;gap:10px;flex-wrap:wrap;align-items:center;margin-bottom:14px"><input class="filter-select" type="search" placeholder="🔍 ค้นหา เลขที่ DT / เจ้าหนี้ / เลขที่ Outgoing / ใบลดหนี้" value="'+projEsc(DTP.q)+'" oninput="dtpSetQ(this.value)" style="min-width:300px">'+
+    '<label style="font-size:12.5px;color:var(--muted)">เรียง: <select class="filter-select" onchange="dtpSetSort(this.value)"><option value="date"'+(DTP.sort==='date'?' selected':'')+'>วันที่ใหม่ → เก่า</option><option value="amt"'+(DTP.sort==='amt'?' selected':'')+'>ยอดมาก → น้อย</option><option value="age"'+(DTP.sort==='age'?' selected':'')+'>ยังไม่จ่ายค้างนานสุดก่อน</option><option value="vendor"'+(DTP.sort==='vendor'?' selected':'')+'>ชื่อเจ้าหนี้ ก–ฮ</option></select></label></div>';
+  root.innerHTML=bar+noteHtml+'<div class="chart-card" style="margin-bottom:14px">'+perBox+presets+srch+'</div><div id="dtpBody"></div>';
+  dtpRenderBody();
+}
+function dtpRenderBody(){
+  var el=document.getElementById('dtpBody');if(!el)return;
+  var base=dtpFilter(DTP.rows,{years:DTP.years,months:DTP.months,q:DTP.q});
+  var rows=DTP.st?base.filter(function(r){return DTP.st[r.k];}):base;
+  var A=dtpAgg(base),AR=dtpAgg(rows);
+  // ---- การ์ดสรุป (นับตามช่วงเวลา/คำค้นที่เลือก ไม่ขึ้นกับตัวกรองสถานะ กดการ์ดเพื่อดูเฉพาะสถานะนั้น) ----
+  var kpi=function(s){
+    var b=A.by[s.k],on=DTP.st&&DTP.st[s.k]&&Object.keys(DTP.st).length===1;
+    var sub=s.k==='cm'?('ยอดเอกสาร · ยอดใบลดหนี้ '+fmtFull(b.cm)):(s.k==='unpaid'?(b.old?'<span style="color:var(--red)">เกิน '+DTP_OLD+' วัน '+b.old+' ใบ ('+fmtFull(b.oldAmt)+')</span>':'ยอดเอกสาร · ไม่มีรายการค้างเกิน '+DTP_OLD+' วัน'):(s.k==='nolink'?'ยอดเอกสาร · ต้องให้บัญชีตรวจ':(s.k==='partial'?'ยอดเอกสาร · ดูผลต่างรายใบ':'ยอดเอกสาร · ตัดกับ Outgoing '+fmtFull(b.pinv))));
+    return '<div class="kpi-card '+s.c+'" style="padding-bottom:16px;'+(on?'border-color:var(--gold2);box-shadow:0 0 0 1px var(--gold2) inset;':'')+'" onclick="dtpOnly(\''+s.k+'\')" title="กดเพื่อดูเฉพาะสถานะนี้ · '+projEsc(s.d)+'"><div class="kpi-label">'+projEsc(s.t)+'</div><div class="kpi-value '+s.c+'">'+b.n.toLocaleString('th-TH')+' ใบ</div><div class="kpi-value" style="font-size:15px;margin-top:2px">'+fmtFull(b.total)+'</div><div class="kpi-sub">'+sub+'</div></div>';
+  };
+  var kpis='<div class="kpi-row">'+DTP_ST.map(kpi).join('')+'</div>';
+  // ---- สรุปรายเดือน + เจ้าหนี้ที่ยังไม่จ่ายสูงสุด ----
+  var MR=dtpMonthRows(base),T0={n:0,total:0,paid:0,cm:0,chk:0,unpaid:0};
+  var mtr=MR.map(function(o){T0.n+=o.n;T0.total+=o.total;T0.paid+=o.paid;T0.cm+=o.cm;T0.chk+=o.chk;T0.unpaid+=o.unpaid;
+    return '<tr><td>'+projEsc(dtpMonthLbl(o.ym))+'</td><td class="right">'+o.n+'</td><td class="right">'+fmtFull(o.total)+'</td><td class="right" style="color:var(--green)">'+dtpMd(o.paid)+'</td><td class="right" style="color:var(--blue)">'+dtpMd(o.cm)+'</td><td class="right red">'+dtpMd(o.chk)+'</td><td class="right gold">'+dtpMd(o.unpaid)+'</td></tr>';}).join('');
+  var mon='<div class="chart-card" style="margin-bottom:14px"><div class="chart-title">สรุปรายเดือน <span class="chart-sub">ยอดเอกสาร DT แยกตามสถานะ (ตามช่วงเวลา/คำค้นที่เลือก)</span></div><div style="overflow-x:auto;max-height:340px;overflow-y:auto"><table><thead><tr><th>เดือนที่ลง DT</th><th class="right">จำนวน (ใบ)</th><th class="right">ยอดเอกสาร</th><th class="right">จ่ายแล้ว (มี Outgoing)</th><th class="right">ตัดด้วยใบลดหนี้</th><th class="right">ไม่พบเอกสารตัดยอด</th><th class="right">ยังไม่จ่าย</th></tr></thead><tbody>'+mtr+
+    (MR.length?'<tr style="font-weight:700;border-top:2px solid var(--border)"><td>รวม</td><td class="right">'+T0.n+'</td><td class="right">'+fmtFull(T0.total)+'</td><td class="right">'+fmtFull(T0.paid)+'</td><td class="right">'+fmtFull(T0.cm)+'</td><td class="right">'+fmtFull(T0.chk)+'</td><td class="right">'+fmtFull(T0.unpaid)+'</td></tr>':'<tr><td colspan="7" style="color:var(--muted)">ไม่มีข้อมูลในช่วงที่เลือก</td></tr>')+'</tbody></table></div></div>';
+  var TV=dtpTopVendors(base,10);
+  var top=TV.length?'<div class="chart-card" style="margin-bottom:14px"><div class="chart-title">เจ้าหนี้ที่มี DT ยังไม่จ่ายสูงสุด 10 ราย <span class="chart-sub">ตามช่วงเวลา/คำค้นที่เลือก</span></div><div style="overflow-x:auto"><table><thead><tr><th>เจ้าหนี้</th><th class="right">จำนวน DT (ใบ)</th><th class="right">ยอดที่ยังไม่จ่าย</th><th class="right">ค้างนานสุด (วัน)</th></tr></thead><tbody>'+
+    TV.map(function(v){return '<tr><td><b>'+projEsc(v.code)+'</b> '+projEsc(v.name)+'</td><td class="right">'+v.n+'</td><td class="right gold">'+fmtFull(v.total)+'</td><td class="right"'+(v.age>DTP_OLD?' style="color:var(--red);font-weight:600"':'')+'>'+v.age+'</td></tr>';}).join('')+'</tbody></table></div></div>':'';
+  // ---- รายการ ----
+  var sorted=dtpSortRows(rows),shown=sorted.slice(0,DTP.limit);
+  var det='<div class="chart-card"><div style="display:flex;gap:10px;flex-wrap:wrap;align-items:center;margin-bottom:10px"><div class="chart-title" style="margin:0">รายการใบมัดจำ DT <span class="chart-sub">'+rows.length.toLocaleString('th-TH')+' ใบ · ยอดเอกสาร '+fmtFull(AR.total)+'</span></div>'+
+    '<div style="margin-left:auto;display:flex;gap:8px"><button class="hbtn hbtn-muted" onclick="dtpPrintPdf()">🖨️ บันทึกเป็น PDF</button><button class="hbtn hbtn-green" onclick="dtpExportExcel()">📊 บันทึกเป็น Excel</button></div></div>'+
+    '<div style="font-size:11.5px;color:var(--muted);margin-bottom:8px">เงื่อนไข: '+projEsc(dtpScope())+'</div>'+
+    '<div style="overflow-x:auto"><table><thead><tr><th>เลขที่ DT</th><th>วันที่</th><th>เจ้าหนี้</th><th class="right">ยอดเอกสาร</th><th class="right">ตัดกับ Outgoing</th><th>เลขที่ Outgoing</th><th>วันที่จ่าย</th><th>ใบลดหนี้</th><th class="right">ส่วนต่าง</th><th>สถานะ</th><th class="right" title="เฉพาะที่ยังไม่จ่าย: จำนวนวันนับจากวันที่ลง DT">ค้างมา (วัน)</th></tr></thead><tbody>';
+  if(!shown.length)det+='<tr><td colspan="11" style="color:var(--muted)">ไม่มีรายการตามเงื่อนไขที่เลือก</td></tr>';
+  shown.forEach(function(r){
+    var showDiff=(r.k==='paid'||r.k==='partial'||r.k==='cm');
+    var cmCell=r.cmno?projEsc(r.cmno)+(r.cmamt?' <span style="color:var(--muted);font-size:11px">('+fmtFull(r.cmamt)+')</span>':''):'—';
+    det+='<tr><td style="font-variant-numeric:tabular-nums">'+projEsc(r.dt)+'</td><td style="white-space:nowrap">'+dueFmtKey(r.dk)+'</td><td><b>'+projEsc(r.vcode)+'</b> '+projEsc(r.vname)+'</td><td class="right">'+fmtFull(r.total)+'</td><td class="right">'+((r.k==='paid'||r.k==='partial')?fmtFull(r.pinv):'—')+'</td><td style="font-variant-numeric:tabular-nums">'+(r.pdoc?projEsc(r.pdoc)+(r.pcnt>1?' <span style="color:var(--muted);font-size:11px">(+'+(r.pcnt-1)+')</span>':''):'—')+'</td><td style="white-space:nowrap">'+(r.pdk?dueFmtKey(r.pdk):'—')+'</td><td>'+cmCell+'</td><td class="right"'+(showDiff&&Math.abs(r.diff)>=0.005?' title="ส่วนต่างระหว่างยอดเอกสารกับยอดที่ตัด (Outgoing + ใบลดหนี้) — ส่วนต่างเล็กน้อยมักเป็นภาษีหัก ณ ที่จ่าย"':'')+'>'+(showDiff?dtpMd(r.diff):'—')+'</td><td>'+dtpBadge(r.k)+'</td><td class="right"'+(r.age!=null&&r.age>DTP_OLD?' style="color:var(--red);font-weight:600"':'')+'>'+(r.age!=null?r.age:'—')+'</td></tr>';
+  });
+  det+='</tbody></table></div>';
+  if(sorted.length>shown.length)det+='<div style="text-align:center;margin-top:10px"><button class="hbtn hbtn-muted" onclick="dtpMore()">แสดงเพิ่มอีก 300 รายการ (แสดงอยู่ '+shown.length+' จาก '+sorted.length.toLocaleString('th-TH')+') — Excel/PDF รวมทุกรายการตามเงื่อนไข</button></div>';
+  det+='</div>';
+  el.innerHTML=kpis+mon+top+det;
+}
+// ---------- PDF ----------
+function dtpPrintRows(rows){
+  var out=sortedForExport(rows);
+  function sortedForExport(r){return dtpSortRows(r);}
+  var A=dtpAgg(rows);
+  var pr=out.map(function(r){
+    var showDiff=(r.k==='paid'||r.k==='partial'||r.k==='cm');
+    return {c0:r.dt,c1:dueFmtKey(r.dk),c2:(r.vcode?r.vcode+' ':'')+r.vname,c3:fmtFull(r.total),c4:(r.k==='paid'||r.k==='partial')?fmtFull(r.pinv):'—',c5:r.pdoc||'—',c6:r.pdk?dueFmtKey(r.pdk):'—',
+      c7:r.cmno?(r.cmno+(r.cmamt?' ('+fmtFull(r.cmamt)+')':'')):'—',c8:showDiff?dtpMd(r.diff):'—',c9:DTP_STK[r.k].t,c10:r.age!=null?String(r.age):'—'};
+  });
+  pr.push({_sum:true,c0:'รวมทั้งหมด '+rows.length+' ใบ',c1:'',c2:'',c3:fmtFull(A.total),c4:fmtFull(A.by.paid.pinv+A.by.partial.pinv),c5:'',c6:'',c7:fmtFull(A.cm),c8:'',c9:'',c10:''});
+  return pr;
+}
+function dtpPrintPdf(){
+  var base=dtpFilter(DTP.rows,{years:DTP.years,months:DTP.months,q:DTP.q});
+  var rows=DTP.st?base.filter(function(r){return DTP.st[r.k];}):base;
+  var A=dtpAgg(rows);
+  var cols=[
+    {key:'c0',label:'เลขที่ DT',w:8.5,nowrap:true,get:function(r){return r.c0;}},
+    {key:'c1',label:'วันที่',w:7,nowrap:true,get:function(r){return r.c1;}},
+    {key:'c2',label:'เจ้าหนี้',w:21,get:function(r){return projEsc(r.c2);}},
+    {key:'c3',label:'ยอดเอกสาร',w:9,right:true,get:function(r){return r.c3;}},
+    {key:'c4',label:'ตัดกับ Outgoing',w:9,right:true,get:function(r){return r.c4;}},
+    {key:'c5',label:'เลขที่ Outgoing',w:8.5,nowrap:true,get:function(r){return r.c5;}},
+    {key:'c6',label:'วันที่จ่าย',w:7,nowrap:true,get:function(r){return r.c6;}},
+    {key:'c7',label:'ใบลดหนี้ (ยอด)',w:12,get:function(r){return r.c7;}},
+    {key:'c8',label:'ส่วนต่าง',w:7.5,right:true,get:function(r){return r.c8;}},
+    {key:'c9',label:'สถานะ',w:10,get:function(r){return r.c9;}},
+    {key:'c10',label:'ค้างมา (วัน)',w:5,right:true,get:function(r){return r.c10;}}];
+  var st=DTP_ST.map(function(s){var b=A.by[s.k];return '<tr><td style="padding:2px 8px">'+projEsc(s.t)+'</td><td style="padding:2px 8px;text-align:right">'+b.n+'</td><td style="padding:2px 8px;text-align:right">'+fmtFull(b.total)+'</td></tr>';}).join('');
+  var info='<div style="font-size:0.9em;margin:6px 0 10px;line-height:1.6"><b>เงื่อนไข:</b> '+projEsc(dtpScope())+
+    '<table style="border-collapse:collapse;margin-top:6px;border:1px solid #999"><thead><tr><th style="padding:2px 8px;text-align:left">สถานะ</th><th style="padding:2px 8px;text-align:right">จำนวน (ใบ)</th><th style="padding:2px 8px;text-align:right">ยอดเอกสาร</th></tr></thead><tbody>'+st+'</tbody></table>'+
+    '<div style="margin-top:4px;color:#555">หมายเหตุ: "ตัดด้วยใบลดหนี้" ไม่ใช่การจ่ายเงินออกจริง · ส่วนต่างเล็กน้อยในรายการที่จ่ายแล้วมักเป็นภาษีหัก ณ ที่จ่าย</div></div>';
+  dmSimplePrintDoc('ใบมัดจำเจ้าหนี้ (DT) — สถานะการจ่าย',cols,dtpPrintRows(rows),{orient:'landscape',fixedLayout:true,scale:0.82,infoHtml:info,meta:'จำนวน '+rows.length+' ใบ &nbsp;·&nbsp; พิมพ์เมื่อ '+printTimestamp()});
+}
+// ---------- Excel (2 ชีต: สรุป / รายการ) ----------
+function dtpExportExcel(){
+  var base=dtpFilter(DTP.rows,{years:DTP.years,months:DTP.months,q:DTP.q});
+  var rows=DTP.st?base.filter(function(r){return DTP.st[r.k];}):base;
+  var sorted=dtpSortRows(rows),A=dtpAgg(rows);
+  var co='บริษัท รถเจาะไทย จำกัด',ttl='ใบมัดจำเจ้าหนี้ (DT) — สถานะการจ่าย',ts='พิมพ์เมื่อ '+printTimestamp(),sc='เงื่อนไข: '+dtpScope();
+  var a1=[[co],[ttl],[ts],[sc],[],['สรุปตามสถานะ'],['สถานะ','จำนวน (ใบ)','ยอดเอกสาร','ยอดที่ตัดกับ Outgoing','ยอดใบลดหนี้','คำอธิบาย']];
+  DTP_ST.forEach(function(s){var b=A.by[s.k];a1.push([s.t,b.n,b.total,b.pinv,b.cm,s.d]);});
+  a1.push(['รวมทั้งหมด',A.n,A.total,A.pinv,A.cm,'']);
+  a1.push([]);a1.push(['สรุปรายเดือน (ตามเดือนที่ลง DT)']);
+  a1.push(['เดือน','จำนวน (ใบ)','ยอดเอกสาร','จ่ายแล้ว (มี Outgoing)','ตัดด้วยใบลดหนี้','ไม่พบเอกสารตัดยอด','ยังไม่จ่าย']);
+  var MR=dtpMonthRows(rows),T={n:0,total:0,paid:0,cm:0,chk:0,unpaid:0};
+  MR.forEach(function(o){a1.push([dtpMonthLbl(o.ym),o.n,o.total,o.paid,o.cm,o.chk,o.unpaid]);T.n+=o.n;T.total+=o.total;T.paid+=o.paid;T.cm+=o.cm;T.chk+=o.chk;T.unpaid+=o.unpaid;});
+  a1.push(['รวม',T.n,T.total,T.paid,T.cm,T.chk,T.unpaid]);
+  var a2=[[co],[ttl],[ts],[sc],[],['เลขที่ DT','วันที่ลง DT','รหัสเจ้าหนี้','ชื่อเจ้าหนี้','ยอดเอกสาร','Paid to Date (SAP)','ยอดที่ตัดกับ Outgoing','เลขที่ Outgoing','วันที่จ่าย','จำนวนใบจ่าย','เลขที่ใบลดหนี้','วันที่ใบลดหนี้','ยอดใบลดหนี้','ส่วนต่าง','สถานะ','สถานะเอกสาร SAP','ค้างมา (วัน)']];
+  sorted.forEach(function(r){
+    a2.push([r.dt,r.dk?dueFmtKey(r.dk):'',r.vcode,r.vname,r.total,r.ptd,(r.k==='paid'||r.k==='partial')?r.pinv:0,r.pdoc,r.pdk?dueFmtKey(r.pdk):'',r.pcnt||'',r.cmno,r.cmdk?dueFmtKey(r.cmdk):'',r.cmamt,(r.k==='paid'||r.k==='partial'||r.k==='cm')?r.diff:'',DTP_STK[r.k].t,r.dst,r.age!=null?r.age:'']);
+  });
+  a2.push(['รวมทั้งหมด '+rows.length+' ใบ','','','',A.total,'',A.by.paid.pinv+A.by.partial.pinv,'','','','','',A.cm,'','','','']);
+  var mk=function(aoa,widths,moneyCols){
+    var ws=XLSX.utils.aoa_to_sheet(aoa);
+    ws['!cols']=widths.map(function(w){return {wch:w};});
+    Object.keys(ws).forEach(function(a){
+      if(a[0]==='!')return;var c=ws[a];
+      if(c.t==='n'){var col=XLSX.utils.decode_cell(a).c;if(moneyCols.indexOf(col)>=0)c.z='#,##0.00';}
+    });
+    return ws;
+  };
+  var wb=XLSX.utils.book_new();
+  XLSX.utils.book_append_sheet(wb,mk(a1,[34,14,18,22,18,16,16],[2,3,4,5,6]),'สรุป');
+  XLSX.utils.book_append_sheet(wb,mk(a2,[13,12,12,36,15,15,17,14,12,9,14,12,14,13,22,12,10],[4,5,6,12,13]),'รายการ');
+  var d=new Date(),p2=function(n){return String(n).padStart(2,'0');};
+  XLSX.writeFile(wb,'DT_ใบมัดจำเจ้าหนี้_'+d.getFullYear()+p2(d.getMonth()+1)+p2(d.getDate())+'.xlsx');
 }
 
 // ============================================================================
