@@ -3135,7 +3135,7 @@ function showModalPayment(){
   var all=G.payRowsT||G.payRows||[];
   var norm=all.map(function(r){return {name:r.vendName,docNo:r.docNo,amount:r.amt,dateStr:toSlashDMY(r.date),dateDisplay:fmtD(r.date),days:null,bankCode:r.bankCode||'',bankName:r.bankName||'',itemDetail:r.itemDetail||'',itemDetails2:r.itemDetails2||'',docCreator:r.docCreator||'',remarks:r.remarks||''};});
   openDetailModal({title:'รายละเอียดเงินจ่าย',icon:'📤',amountLabel:'จำนวนเงิน',groupable:true,agingKind:null,matchBank:'debit',bankGroupable:true,rows:norm,
-    statsDynamic:function(filtered,totalAll){return '<div class="modal-summary">'+mStat('จำนวนทั้งหมด',filtered.length+' รายการ','var(--gold2)')+mStat('ยอดรวมทั้งหมด',fmtKPI(totalAll),'var(--red)')+'</div>';}});
+    statsDynamic:function(filtered,totalAll){return '<div class="modal-summary">'+mStat('จำนวนทั้งหมด',filtered.length+' รายการ','var(--gold2)')+mStat('ยอดรวมทั้งหมด',fmtKPI(totalAll),'var(--red)')+'</div><div style="display:flex;gap:8px;align-items:center;flex-wrap:wrap;margin:8px 0"><button class="hbtn hbtn-muted" onclick="cvOpen()" title="พิมพ์ใบปะหน้าเอกสารที่จ่ายแล้ว ตามวันที่และบัญชีธนาคาร">🧾 ใบปะหน้าการจ่าย</button><span style="font-size:11.5px;color:var(--muted)">เฉพาะเอกสารที่จ่ายแล้ว (เลือกวันที่/บัญชีได้ในหน้าถัดไป)</span></div>';}});
 }
 function showModalCF(){
   var months=G.allMonths||[];
@@ -8319,7 +8319,6 @@ function paySelBarHtml(nSel){
   h+='<span style="flex:1"></span>';
   h+='<span style="font-size:12px;color:var(--text2)">ในแผนทั้งหมด <b style="color:var(--teal)">'+t.openN+'</b> ใบ · <b style="color:var(--teal)">'+fmtFull(t.amt)+'</b> บาท · '+t.dates+' วัน</span>';
   h+='<button class="hbtn hbtn-green" onclick="payRunOpen()">📋 แผนรายวัน / ใบเสนออนุมัติ</button>';
-  h+='<button class="hbtn hbtn-muted" onclick="cvOpen()">🧾 ใบปะหน้าการจ่าย</button>';
   h+='<div style="flex-basis:100%;font-size:11px;color:var(--muted)">'+(PAYSEL.msg?'<span style="color:var(--gold2);font-weight:700">'+paySelEsc(PAYSEL.msg)+'</span> · ':'')+'วิธีใช้: กด + หน้าชื่อเจ้าหนี้เพื่อขยาย แล้วติ๊กหน้าเลขที่เอกสาร (ใบจะเข้าแผนวันที่ด้านบน แก้วัน/ยอดรายใบได้) · แผนเก็บในเบราว์เซอร์เครื่องนี้ และถูกนำไปใช้ใน Cash Forecast</div>';
   h+='</div>';
   PAYSEL.msg='';
@@ -8857,8 +8856,7 @@ function liqRender(d){
   var psCtl='<div style="display:flex;gap:10px 14px;flex-wrap:wrap;align-items:center;margin-bottom:10px;padding:7px 10px;border:1px solid var(--teal);border-radius:8px;background:rgba(43,191,179,0.06)">'+
     '<label style="font-size:12px;color:var(--text2);cursor:pointer;display:flex;gap:6px;align-items:center"><input type="checkbox" '+(PAYSEL.useFc?'checked ':'')+'onchange="paySelSetFc(this.checked)" style="accent-color:#2bbfb3;width:15px;height:15px"> ใช้วันจ่ายตามแผนที่ติ๊กไว้แทนวันครบกำหนด'+(psT.openN?' <b style="color:var(--teal)">('+psT.openN+' ใบ · '+fmtFull(psT.amt)+' บาท · '+psT.dates+' วัน)</b>':' <span style="color:var(--muted)">(ยังไม่มีใบในแผน)</span>')+'</label>'+
     '<button class="hbtn hbtn-muted" onclick="showModalAP()" title="เปิดรายการ AP ขยายชื่อเจ้าหนี้แล้วติ๊กหน้าเลขที่เอกสาร">📝 เลือกใบเข้าแผนจ่าย</button>'+
-    '<button class="hbtn hbtn-green" onclick="payRunOpen()">📋 แผนรายวัน / ใบเสนออนุมัติจ่าย</button>'+
-    '<button class="hbtn hbtn-muted" onclick="cvOpen()">🧾 ใบปะหน้าการจ่าย</button></div>';
+    '<button class="hbtn hbtn-green" onclick="payRunOpen()">📋 แผนรายวัน / ใบเสนออนุมัติจ่าย</button></div>';
   var minA=F.base.minAvail,minRow=F.base.rows[F.base.minIdx];
   var w=F.worst;
   var stTxt,stCol;
