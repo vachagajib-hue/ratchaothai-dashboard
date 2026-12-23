@@ -3175,6 +3175,12 @@ function showModalAPDueSoon(){
   openDetailModal({title:'AP ครบกำหนดใน 7 วันข้างหน้า',icon:'⏳',amountLabel:'ยอดค้าง',groupable:true,agingKind:'AP',rows:norm,itemsByDoc:G.apItemsByDoc,openCalendar:true,presetDays:presetDays,
     statsHtml:'<div class="modal-summary">'+mStat('ยอดครบกำหนด 7 วัน',fmtKPI(due.reduce(function(s,r){return s+r.bal;},0)),'var(--red)')+mStat('จำนวนรายการ',due.length+' รายการ','var(--red)')+'</div>'});
 }
+function showModalAPDueToday(){   // AP ที่ "ครบกำหนดวันนี้" (วันครบกำหนด = วันนี้ของเครื่องที่เปิดหน้า) และยังค้างจ่าย
+  var due=filterDueSoon(G.apRows2||[],0);
+  var norm=due.map(function(r){return {name:r.name,docNo:r.docNo,amount:r.bal,dateStr:toSlashDMY(r.dueDate),dateDisplay:fmtD(r.dueDate),docDateDisplay:fmtD(r.docDate),days:r.days,remarks:r.remarks||''};});
+  openDetailModal({title:'AP ครบกำหนดวันนี้',icon:'📌',amountLabel:'ยอดค้าง',groupable:true,agingKind:'AP',rows:norm,itemsByDoc:G.apItemsByDoc,
+    statsHtml:'<div class="modal-summary">'+mStat('ยอดครบกำหนดวันนี้',fmtKPI(due.reduce(function(s,r){return s+r.bal;},0)),'var(--red)')+mStat('จำนวนรายการ',due.length+' รายการ','var(--red)')+'</div>'});
+}
 // ----- เอกสาร AR/AP ที่ออกก่อนวันเริ่มข้อมูลที่เชื่อถือได้ (ช่วงทดลองระบบ) — ไม่ซ่อน แต่แยกยอดให้ทีมบัญชีไล่ตรวจ -----
 function trustPreSummary(rows){
   var pre=(rows||[]).filter(function(r){return r.pre;}),s=0;
@@ -8917,11 +8923,14 @@ function renderDashboard(d,opts){
 
   var apDueSoon=filterDueSoon(d.apRows2||[],7);
   var apDueSoonSum=apDueSoon.reduce(function(s,r){return s+r.bal;},0);
+  var apDueToday=filterDueSoon(d.apRows2||[],0);
+  var apDueTodaySum=apDueToday.reduce(function(s,r){return s+r.bal;},0);
   document.getElementById('kpi2').innerHTML=
     kpi('red','\ud83d\udcdd','rgba(224,92,92,0.18)','\u0e40\u0e08\u0e49\u0e32\u0e2b\u0e19\u0e35\u0e49\u0e04\u0e49\u0e32\u0e07\u0e08\u0e48\u0e32\u0e22\u0e17\u0e31\u0e49\u0e07\u0e2b\u0e21\u0e14',fmtKPI(d.pt),'red',d.apRowCount.toLocaleString()+' \u0e23\u0e32\u0e22\u0e01\u0e32\u0e23','showModalAP()')+
     kpi('red','\u23f0','rgba(224,92,92,0.18)','\u0e40\u0e08\u0e49\u0e32\u0e2b\u0e19\u0e35\u0e49\u0e40\u0e01\u0e34\u0e19 60 \u0e27\u0e31\u0e19',fmtKPI(d.p60p),'red','\u0e04\u0e27\u0e23\u0e40\u0e23\u0e48\u0e07\u0e27\u0e32\u0e07\u0e41\u0e1c\u0e19\u0e08\u0e48\u0e32\u0e22','showModalAPOver60()')+
     kpi('gold','\ud83d\udcc5','rgba(212,168,67,0.18)','\u0e40\u0e08\u0e49\u0e32\u0e2b\u0e19\u0e35\u0e49 31-60 \u0e27\u0e31\u0e19',fmtKPI(d.p60),'gold','\u0e43\u0e01\u0e25\u0e49\u0e16\u0e36\u0e07\u0e01\u0e33\u0e2b\u0e19\u0e14','showModalAP3160()')+
     kpi('green','\u2714','rgba(76,175,125,0.18)','\u0e40\u0e08\u0e49\u0e32\u0e2b\u0e19\u0e35\u0e49 0-30 \u0e27\u0e31\u0e19',fmtKPI(d.p30),'green','\u0e22\u0e31\u0e07\u0e44\u0e21\u0e48\u0e40\u0e23\u0e48\u0e07\u0e14\u0e48\u0e27\u0e19','showModalAP030()')+
+    kpi(apDueToday.length?'red':'green','\ud83d\udccc',apDueToday.length?'rgba(224,92,92,0.18)':'rgba(76,175,125,0.18)','AP ครบกำหนดวันนี้',fmtKPI(apDueTodaySum),apDueToday.length?'red':'green',apDueToday.length?apDueToday.length+' รายการ · ควรจ่ายวันนี้':'ไม่มีรายการครบกำหนดวันนี้','showModalAPDueToday()')+
     kpi('gold','\u23f3','rgba(212,168,67,0.18)','AP \u0e04\u0e23\u0e1a\u0e01\u0e33\u0e2b\u0e19\u0e14 7 \u0e27\u0e31\u0e19\u0e02\u0e49\u0e32\u0e07\u0e2b\u0e19\u0e49\u0e32',fmtKPI(apDueSoonSum),'gold',apDueSoon.length+' \u0e23\u0e32\u0e22\u0e01\u0e32\u0e23','showModalAPDueSoon()')+
     (function(){var s=trustPreSummary(d.apRows2);return s.n?kpi('red','⚠','rgba(224,92,92,0.18)','AP เอกสารก่อน '+DATA_TRUST_START.label,fmtKPI(s.sum),'red',s.n.toLocaleString()+' รายการ · ช่วงทดลองระบบ ให้บัญชีไล่ตรวจ',"showModalPreGoLive('AP')"):'';})();
   makeChart('apAgingBar',{type:'bar',data:{labels:['0-30','31-60','>60'],datasets:[{data:[d.p30,d.p60,d.p60p].map(function(v){return +fmtM(v);}),backgroundColor:['#4CAF7D','#D4A843','#E05C5C'],borderRadius:4}]},options:{plugins:{legend:{display:false}},scales:{x:{grid:{color:gc},ticks:{color:'#8FA3B8'}},y:{grid:{color:gc},ticks:{color:'#8FA3B8',callback:function(v){return v+'M';}},afterDataLimits:function(a){a.max=a.max*1.18;}}}},plugins:[barLblPlugin]});
