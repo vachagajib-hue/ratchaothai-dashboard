@@ -8128,9 +8128,28 @@ function paySelOffset(dk){
 }
 function paySelDefDate(){paySelLoad();return PAYSEL.pick||projTodayKey();}
 function paySelDateLocked(dk){var r=PAYSEL.runs[dk];return !!(r&&(r.status==='approved'||r.status==='paid'));}
+function paySelDocLbl(inf){var e=inf.e;return String(e.docNo||'')+(e.kind==='inst'&&e.inst?' · งวด '+e.inst:'');}
+function paySelInstKey(r){return 'I|'+r.type+'|'+r.doc+'|'+r.instNo;}
+function paySelInstMap(){
+  if(typeof AD==='undefined'||!AD.loaded)return null;
+  if(AD._pm&&AD._pmSrc===AD.rows)return AD._pm;
+  var m={};AD.rows.forEach(function(r){m[paySelInstKey(r)]=r;});AD._pm=m;AD._pmSrc=AD.rows;return m;
+}
+function paySelDocConflict(docNo,wantInst){
+  paySelLoad();var d=String(docNo||''),hit=false;
+  Object.keys(PAYSEL.docs).forEach(function(k){var e=PAYSEL.docs[k];if(String(e.docNo||'')===d&&((e.kind==='inst')!==!!wantInst))hit=true;});
+  return hit;
+}
 function paySelInfo(key){
   paySelLoad();
   var e=PAYSEL.docs[key];if(!e)return null;
+  if(e.kind==='inst'){
+    var pm=paySelInstMap(),r2=pm?pm[key]:null;
+    if(!pm&&typeof AD!=='undefined'&&!AD.loading&&!AD._kick&&!AD.err){AD._kick=1;setTimeout(function(){adLoad(false).then(function(){try{paySelRefresh();}catch(x){}});},0);}
+    var open2=pm?!!r2:true,bal2=r2?r2.bal:(open2?e.amt:0);
+    var eff2=open2?Math.round(Math.min(e.amt,bal2)*100)/100:0;
+    return {key:key,e:e,row:r2?{remarks:r2.rem||r2.dr||''}:null,open:open2,bal:bal2,eff:eff2,locked:paySelDateLocked(e.date)};
+  }
   var row=paySelMap()[key],ld=paySelApLoaded();
   var open=ld?!!row:true;
   var bal=row?row.bal:(open?e.amt:0);
@@ -8141,10 +8160,15 @@ function paySelAdd(key,dk){
   paySelLoad();
   var row=paySelMap()[key];
   if(!row||PAYSEL.docs[key])return false;
+  if(paySelDocConflict(row.docNo,false)){PAYSEL._cf='เอกสาร '+row.docNo+' มีงวดอยู่ในแผนแล้ว (จากหน้าต่างเอกสารตามเจ้าหนี้) — เอางวดออกก่อนจึงจะใส่ทั้งใบได้ เพื่อไม่ให้นับซ้ำ';return false;}
   dk=dk||paySelDefDate();
   if(paySelDateLocked(dk))return false;
   PAYSEL.docs[key]={docNo:row.docNo,name:row.name,amt:Math.round(row.bal*100)/100,date:dk,due:dueKeyDate(row.dueDate)||0,added:Date.now()};
   return true;
+}
+function paySelAddInst(r,dk){
+  var key=paySelInstKey(r);
+  PAYSEL.docs[key]={kind:'inst',docNo:r.doc,instNo:r.instNo,inst:r.inst,type:r.type,code:r.code,name:(AD.names[r.code]||r.name||''),amt:Math.round(r.bal*100)/100,date:dk,due:r.due||0,added:Date.now()};
 }
 function paySelRefresh(){
   try{liqRender(G);}catch(e){console.error(e);}
@@ -8160,7 +8184,8 @@ function paySelToggle(key){
   }else{
     var dk=paySelDefDate();
     if(paySelDateLocked(dk)){PAYSEL.msg='วันที่จ่าย '+paySelFmt(dk)+' อนุมัติแล้ว — เลือกวันอื่น หรือยกเลิกอนุมัติของวันนั้นก่อน';paySelRefresh();return;}
-    if(!paySelAdd(key,dk)){PAYSEL.msg='ไม่พบใบนี้ในเจ้าหนี้ค้างจ่าย';paySelRefresh();return;}
+    PAYSEL._cf='';
+    if(!paySelAdd(key,dk)){PAYSEL.msg=PAYSEL._cf||'ไม่พบใบนี้ในเจ้าหนี้ค้างจ่าย';paySelRefresh();return;}
   }
   paySelSave();paySelRefresh();
 }
@@ -8811,8 +8836,9 @@ function adRenderTable(){
     if(g!==lastG){lastG=g;
       hd='<tr style="background:#1b2c42"><td style="text-align:center"><input type="checkbox" title="เลือกทุกงวดที่ถึง/เกินกำหนดของเอกสารนี้" onchange="adTickDoc(\''+projEsc(g)+'\',this.checked)"></td><td colspan="11" style="padding:7px 8px;font-size:12.5px"><b style="color:var(--gold2)">เอกสาร '+projEsc(r.doc)+'</b> <span style="color:var(--muted)">('+projEsc(r.type)+')</span> &nbsp; '+projEsc(r.rem)+' &nbsp; <span style="color:var(--muted)">'+projEsc(r.dr)+'</span> &nbsp;·&nbsp; ค้าง <b>'+gcnt[g]+'</b> งวด &nbsp;·&nbsp; ค้างทั้งใบ <b>'+fmtFull(r.dbal)+'</b></td></tr>';}
     var first=(gfirst[g]===i);
-    return hd+'<tr'+(r.days>0?' style="background:rgba(224,92,92,0.06)"':'')+'><td style="text-align:center"><input type="checkbox" onchange="adTick('+i+',this.checked)"'+(AD.chk[k]?' checked':'')+'></td>'+
-      '<td style="white-space:nowrap">'+projEsc(r.doc)+'</td><td style="white-space:nowrap"><b>'+projEsc(r.inst)+'</b>'+(first?' <span style="font-size:10.5px;background:rgba(46,204,113,0.18);color:#5fd68a;border-radius:4px;padding:1px 5px">จ่ายก่อน</span>':'')+'<span id="adw'+i+'" style="color:#f0b429;font-size:11px"></span></td><td style="text-align:center">'+projEsc(r.type)+'</td>'+
+    var inPl=!!PAYSEL.docs[paySelInstKey(r)];
+    return hd+'<tr'+(inPl?' style="background:rgba(43,191,179,0.10)"':(r.days>0?' style="background:rgba(224,92,92,0.06)"':''))+'><td style="text-align:center"><input type="checkbox" onchange="adTick('+i+',this.checked)"'+(AD.chk[k]?' checked':'')+'></td>'+
+      '<td style="white-space:nowrap">'+projEsc(r.doc)+'</td><td style="white-space:nowrap"><b>'+projEsc(r.inst)+'</b>'+(first?' <span style="font-size:10.5px;background:rgba(46,204,113,0.18);color:#5fd68a;border-radius:4px;padding:1px 5px">จ่ายก่อน</span>':'')+(PAYSEL.docs[paySelInstKey(r)]?' <span style="font-size:10.5px;background:rgba(43,191,179,0.2);color:var(--teal);border-radius:4px;padding:1px 5px">📌 แผน '+projEsc(paySelFmt(PAYSEL.docs[paySelInstKey(r)].date).slice(0,5))+(paySelDateLocked(PAYSEL.docs[paySelInstKey(r)].date)?' 🔒':'')+'</span>':'')+'<span id="adw'+i+'" style="color:#f0b429;font-size:11px"></span></td><td style="text-align:center">'+projEsc(r.type)+'</td>'+
       '<td style="white-space:nowrap">'+dueFmtKey(r.dk)+'</td><td style="white-space:nowrap">'+dueFmtKey(r.due)+'</td><td style="white-space:nowrap;font-size:12px">'+adStatus(r)+'</td>'+
       '<td style="font-size:12px;white-space:nowrap">'+projEsc(r.rem)+'</td><td style="font-size:12px;color:var(--muted);white-space:nowrap">'+projEsc(r.dr)+'</td>'+
       '<td style="text-align:right">'+fmtFull(r.total)+'</td><td style="text-align:right;font-weight:600">'+fmtFull(r.bal)+'</td><td style="text-align:right;color:var(--muted)">'+fmtFull(r.dbal)+'</td></tr>';
@@ -8826,20 +8852,57 @@ function adRenderTable(){
   adRenderSel();
 }
 function adMore(all){AD.lim=all?1e9:AD.lim+300;adRenderTable();}
+function adSetPick(iso){var dk=paySelFromIso(iso);if(!dk)return;PAYSEL.pick=dk;paySelSave();adRenderSel();}
+function adPlanMsg(m){AD.msg=m;adRenderSel();}
+function adToPlan(){
+  paySelLoad();
+  var rows=(AD.view||[]).filter(function(r){return AD.chk[adKey(r)];});
+  if(!rows.length){adPlanMsg('ติ๊กเลือกงวดที่จะใส่แผนก่อน');return;}
+  var dk=paySelDefDate();
+  if(paySelDateLocked(dk)){adPlanMsg('วันที่จ่าย '+paySelFmt(dk)+' อนุมัติแล้ว — เลือกวันอื่น หรือยกเลิกอนุมัติของวันนั้นก่อน');return;}
+  var n=0,dup=0,conf=0,neg=0,sum=0;
+  rows.forEach(function(r){
+    var key=paySelInstKey(r);
+    if(r.bal<=0.005){neg++;return;}
+    if(PAYSEL.docs[key]){dup++;return;}
+    if(paySelDocConflict(r.doc,true)){conf++;return;}
+    paySelAddInst(r,dk);n++;sum+=r.bal;delete AD.chk[adKey(r)];
+  });
+  var m=n?('ใส่เข้าแผนวันที่ '+paySelFmt(dk)+' แล้ว '+n+' งวด · '+fmtFull(sum)+' บาท'):'ไม่มีงวดที่ใส่ได้';
+  if(dup)m+=' · มีในแผนอยู่แล้ว '+dup+' งวด (ไม่ซ้ำ)';
+  if(conf)m+=' · ข้าม '+conf+' งวด เพราะเอกสารนี้อยู่ในแผนแบบทั้งใบแล้ว';
+  if(neg)m+=' · ข้าม '+neg+' รายการที่เป็นยอดเครดิต/ติดลบ';
+  AD.msg=m;paySelSave();paySelRefresh();adRenderTable();
+}
+function adFromPlan(){
+  paySelLoad();
+  var rows=(AD.view||[]).filter(function(r){return AD.chk[adKey(r)];});
+  if(!rows.length){adPlanMsg('ติ๊กเลือกงวดที่จะเอาออกจากแผนก่อน');return;}
+  var n=0,lk=0;
+  rows.forEach(function(r){var key=paySelInstKey(r),e=PAYSEL.docs[key];if(!e)return;if(paySelDateLocked(e.date)){lk++;return;}delete PAYSEL.docs[key];delete AD.chk[adKey(r)];n++;});
+  AD.msg=n?('เอาออกจากแผน '+n+' งวด'+(lk?' (ข้าม '+lk+' งวดที่อนุมัติแล้ว)':'')):(lk?'งวดที่เลือกอยู่ในวันที่อนุมัติแล้ว เอาออกไม่ได้':'งวดที่ติ๊กไม่ได้อยู่ในแผน');
+  paySelSave();paySelRefresh();adRenderTable();
+}
 function adRenderSel(){
   var el=document.getElementById('adSel');if(!el)return;
   var n=0,s=0;(AD.view||[]).forEach(function(r){if(AD.chk[adKey(r)]){n++;s+=r.bal;}});
   var sk=adSkips();
+  paySelLoad();var pt=paySelTotals(),pdk=paySelDefDate();
+  var planBar='<div style="margin-top:6px;display:flex;gap:8px;flex-wrap:wrap;align-items:center;font-size:12.5px;padding:6px 10px;border:1px solid var(--teal);border-radius:8px;background:rgba(43,191,179,0.07)"><b style="color:var(--teal)">📌 แผนจ่าย</b><span style="color:var(--muted)">วันที่จ่าย:</span><input type="date" class="filter-select" style="font-size:12px" value="'+paySelIso(pdk)+'" onchange="adSetPick(this.value)">'+
+    (paySelDateLocked(pdk)?'<span style="color:var(--red);font-size:11px">🔒 วันนี้อนุมัติแล้ว</span>':'')+
+    '<button class="hbtn hbtn-green" onclick="adToPlan()" title="ใส่งวดที่ติ๊กเข้าแผนจ่ายวันที่เลือก">📌 ใส่ที่ติ๊กเข้าแผนจ่าย</button><button class="hbtn" onclick="adFromPlan()" title="เอางวดที่ติ๊กออกจากแผน (ข้ามวันที่อนุมัติแล้ว)">✕ เอาที่ติ๊กออกจากแผน</button>'+
+    '<span style="flex:1"></span><span style="color:var(--text2)">ในแผนทั้งหมด <b style="color:var(--teal)">'+pt.openN+'</b> รายการ · <b style="color:var(--teal)">'+fmtFull(pt.amt)+'</b> บาท · '+pt.dates+' วัน</span><button class="hbtn" onclick="payRunOpen()">📋 แผนรายวัน / ใบเสนออนุมัติ</button>'+
+    (AD.msg?'<div style="flex-basis:100%;color:var(--gold2);font-weight:700;font-size:12px">'+projEsc(AD.msg)+'</div>':'')+'</div>';
   el.innerHTML='<div style="display:flex;gap:8px;flex-wrap:wrap;align-items:center;font-size:13px"><b>เลือก '+n+' รายการ รวม <span style="color:var(--gold2)">'+fmtFull(s)+'</span> บาท</b>'+
     '<button class="hbtn" onclick="adTickFirst()">เลือกงวดที่ต้องจ่ายก่อน (ทุกสัญญา)</button><button class="hbtn" onclick="adTickDue()">เลือกที่ถึง/เกินกำหนด</button><button class="hbtn" onclick="adTickAll(true)">เลือกทั้งหมด</button><button class="hbtn" onclick="adTickAll(false)">ล้าง</button></div>'+
-    (sk.length?'<div style="margin-top:6px;padding:6px 10px;border-radius:6px;background:rgba(240,180,41,0.12);border:1px solid rgba(240,180,41,0.5);color:#f0b429;font-size:12.5px">⚠ เลือกข้ามงวดที่เก่ากว่า '+sk.length+' รายการ — ตรวจสอบก่อนจ่าย (งวดที่ข้าม: '+sk.slice(0,6).join(', ')+(sk.length>6?' …':'')+')</div>':'');
+    planBar+(sk.length?'<div style="margin-top:6px;padding:6px 10px;border-radius:6px;background:rgba(240,180,41,0.12);border:1px solid rgba(240,180,41,0.5);color:#f0b429;font-size:12.5px">⚠ เลือกข้ามงวดที่เก่ากว่า '+sk.length+' รายการ — ตรวจสอบก่อนจ่าย (งวดที่ข้าม: '+sk.slice(0,6).join(', ')+(sk.length>6?' …':'')+')</div>':'');
   (AD.view||[]).forEach(function(r,i){var w=document.getElementById('adw'+i);if(w)w.textContent=(AD.skipSet&&AD.skipSet[adKey(r)])?' ⚠ ข้ามงวดก่อนหน้า':'';});
 }
 function adSkips(){
   var v=AD.view||[],miss={},out=[];AD.skipSet={};
   // งวดที่ยังไม่ติ๊ก ต่อเอกสาร (เรียงน้อย→มากอยู่แล้ว) → ถ้ามีงวดหลังที่ติ๊กแต่งวดก่อนหน้ายังไม่ติ๊ก = ข้ามงวด
   v.forEach(function(r){var g=r.type+'|'+r.doc;
-    if(!AD.chk[adKey(r)]){if(miss[g]==null)miss[g]=r.inst;}
+    if(!AD.chk[adKey(r)]&&!(PAYSEL.docs[paySelInstKey(r)])){if(miss[g]==null)miss[g]=r.inst;}
     else if(miss[g]!=null){AD.skipSet[adKey(r)]=1;out.push(r.doc+' ('+r.inst+') ข้าม '+miss[g]);}
   });
   return out;
@@ -8984,7 +9047,7 @@ function payRunRender(){
       s.docs.forEach(function(inf){
         var kk=paySelEsc(inf.key),od=inf.e.due?-paySelOffset(inf.e.due):null;
         var rm=inf.row&&inf.row.remarks?'<div style="font-size:11px;color:var(--gold2)">📝 '+paySelEsc(inf.row.remarks)+'</div>':'';
-        h+='<tr><td style="padding-left:22px;font-size:12px;color:var(--teal)">↳ '+paySelEsc(inf.e.docNo)+rm+'</td><td style="font-size:12px">'+paySelFmt(inf.e.due)+'</td><td class="right" style="font-size:12px;color:'+(od!=null&&od>0?'var(--red)':'var(--muted)')+'">'+(od==null?'—':(od>0?od.toLocaleString():'ยังไม่ถึง'))+'</td>'+
+        h+='<tr><td style="padding-left:22px;font-size:12px;color:var(--teal)">↳ '+paySelEsc(paySelDocLbl(inf))+rm+'</td><td style="font-size:12px">'+paySelFmt(inf.e.due)+'</td><td class="right" style="font-size:12px;color:'+(od!=null&&od>0?'var(--red)':'var(--muted)')+'">'+(od==null?'—':(od>0?od.toLocaleString():'ยังไม่ถึง'))+'</td>'+
           '<td class="right" style="font-size:12px">'+fmtFull(inf.bal)+'</td><td class="right" style="font-size:12px">'+
           (locked?fmtFull(inf.eff):'<input type="number" step="0.01" min="0.01" class="filter-select" style="width:104px;font-size:11.5px;padding:2px 4px;text-align:right" value="'+inf.e.amt.toFixed(2)+'" data-k="'+kk+'" onchange="paySelSetAmt(this.dataset.k,this.value)">')+'</td>'+
           '<td>'+(locked?'<span style="font-size:11px;color:var(--muted)">🔒</span>':'<input type="date" class="filter-select" style="width:128px;font-size:11.5px;padding:2px 4px" value="'+paySelIso(inf.e.date)+'" data-k="'+kk+'" onchange="paySelSetDate(this.dataset.k,this.value)">')+'</td>'+
@@ -9019,7 +9082,7 @@ function payRunPrint(dk){
     s.docs.forEach(function(inf){
       n++;
       var od=inf.e.due?-paySelOffset(inf.e.due):null;
-      rows+='<tr><td>'+n+'</td><td>'+paySelEsc(inf.e.docNo)+(inf.row&&inf.row.remarks?'<div class="pr-itemdetail">หมายเหตุ: '+paySelEsc(inf.row.remarks)+'</div>':'')+'</td><td>'+paySelFmt(inf.e.due)+(od!=null&&od>0?'<div class="pr-itemdetail">เลยกำหนด '+od.toLocaleString()+' วัน</div>':'')+'</td><td class="pr-right">'+fm(inf.bal)+'</td><td class="pr-right">'+fm(inf.eff)+(inf.eff<inf.bal-0.005?'<div class="pr-itemdetail">จ่ายบางส่วน</div>':'')+'</td></tr>';
+      rows+='<tr><td>'+n+'</td><td>'+paySelEsc(paySelDocLbl(inf))+(inf.row&&inf.row.remarks?'<div class="pr-itemdetail">หมายเหตุ: '+paySelEsc(inf.row.remarks)+'</div>':'')+'</td><td>'+paySelFmt(inf.e.due)+(od!=null&&od>0?'<div class="pr-itemdetail">เลยกำหนด '+od.toLocaleString()+' วัน</div>':'')+'</td><td class="pr-right">'+fm(inf.bal)+'</td><td class="pr-right">'+fm(inf.eff)+(inf.eff<inf.bal-0.005?'<div class="pr-itemdetail">จ่ายบางส่วน</div>':'')+'</td></tr>';
     });
   });
   rows+='<tr class="pr-sub"><td colspan="3"><b>รวมทั้งหมด '+g.openN+' ใบ · '+g.nameN+' เจ้าหนี้</b></td><td class="pr-right"></td><td class="pr-right"><b>'+fm(g.total)+'</b></td></tr>';
@@ -9048,7 +9111,7 @@ function payRunExcel(dk){
   days.forEach(function(g){
     var stl=paySelStatusLabel(paySelRunStatus(g)).replace(/^[^ ]+ /,'');
     g.docs.slice().sort(function(p,q){return String(p.e.name).localeCompare(String(q.e.name))||(p.e.due||0)-(q.e.due||0);}).forEach(function(inf){
-      a.push([paySelFmt(g.dk),inf.e.name,inf.e.docNo,paySelFmt(inf.e.due),Math.round(inf.bal*100)/100,Math.round(inf.eff*100)/100,(inf.row&&inf.row.remarks)||'',stl,inf.open?'ค้างอยู่':'จ่ายแล้วใน SAP']);
+      a.push([paySelFmt(g.dk),inf.e.name,paySelDocLbl(inf),paySelFmt(inf.e.due),Math.round(inf.bal*100)/100,Math.round(inf.eff*100)/100,(inf.row&&inf.row.remarks)||'',stl,inf.open?'ค้างอยู่':'จ่ายแล้วใน SAP']);
     });
   });
   addSheet('รายใบทั้งแผน',a,[13,34,16,13,17,16,38,20,16]);
@@ -9058,7 +9121,7 @@ function payRunExcel(dk){
     var groups=paySelDayGroups(g),run=PAYSEL.runs[g.dk]||{},o=[[co],['ใบเสนออนุมัติจ่ายเจ้าหนี้ประจำวันที่ '+paySelFmt(g.dk)],['สถานะ: '+paySelStatusLabel(paySelRunStatus(g)).replace(/^[^ ]+ /,'')+' · พิมพ์ ณ วันที่ '+now],[],['ที่','เจ้าหนี้','เลขที่เอกสาร','วันครบกำหนด','เลยกำหนด (วัน)','ยอดค้าง','ยอดเสนอจ่าย','หมายเหตุ']],n=0;
     groups.forEach(function(sg){
       o.push(['',sg.name+' ('+sg.docs.length+' ใบ)','','','',Math.round(sg.bal*100)/100,Math.round(sg.sum*100)/100,'']);
-      sg.docs.forEach(function(inf){n++;var od=inf.e.due?-paySelOffset(inf.e.due):null;o.push([n,'  '+inf.e.name,inf.e.docNo,paySelFmt(inf.e.due),od!=null&&od>0?od:0,Math.round(inf.bal*100)/100,Math.round(inf.eff*100)/100,(inf.row&&inf.row.remarks)||'']);});
+      sg.docs.forEach(function(inf){n++;var od=inf.e.due?-paySelOffset(inf.e.due):null;o.push([n,'  '+inf.e.name,paySelDocLbl(inf),paySelFmt(inf.e.due),od!=null&&od>0?od:0,Math.round(inf.bal*100)/100,Math.round(inf.eff*100)/100,(inf.row&&inf.row.remarks)||'']);});
     });
     o.push([]);o.push(['','รวมทั้งหมด '+g.openN+' ใบ · '+g.nameN+' เจ้าหนี้','','','','',Math.round(g.total*100)/100,'']);
     if(ca){o.push([]);o.push(['','เงินฝากพร้อมใช้ + วงเงิน OD คงเหลือ (วันนี้)','','','','',Math.round(ca.avail*100)/100,'']);o.push(['','ยอดเสนอจ่ายสะสมถึงวันนี้','','','','',Math.round(g.cum*100)/100,'']);o.push(['','คงเหลือหลังจ่าย','','','','',Math.round((ca.avail-g.cum)*100)/100,'']);}
@@ -9074,11 +9137,21 @@ function liqForecast(d,start,headroom,arOv,apOv){
   var di=function(dk){return Math.round((Date.UTC(Math.floor(dk/10000),Math.floor(dk/100)%100-1,dk%100)-t0)/86400000);};
   var nb=Math.ceil(H/7),B=[];
   for(var i=0;i<nb;i++)B.push({from:7*i,to:Math.min(7*i+6,H-1),ar:0,arN:0,ap:0,apN:0,apPlan:0,apPlanN:0,chq:0,chqN:0,oth:0});
-  var plan=paySelForecastList(),planDone={},tot0={ap:0},planUsed={n:0,amt:0};
+  var plan=paySelForecastList(),planDone={},tot0={ap:0},planUsed={n:0,amt:0},instSub={};
+  // แผนจ่ายรายงวด (Q34): นับในวันจ่ายตามแผน และหักออกจากยอดค้างของเอกสารเดียวกันใน Q05 (ถือเป็นการจ่ายบางส่วน)
+  Object.keys(plan).forEach(function(k){
+    if(k.indexOf('I|')!==0)return;
+    var pl=plan[k],pe=PAYSEL.docs[k];if(!pe)return;
+    var pk=di(pl.date);if(pk<0)pk=0;
+    if(pk<H){var pb=B[Math.floor(pk/7)];pb.ap+=pl.eff;pb.apN++;pb.apPlan+=pl.eff;pb.apPlanN++;}
+    planUsed.n++;planUsed.amt+=pl.eff;
+    var dn=String(pe.docNo||'');instSub[dn]=(instSub[dn]||0)+pl.eff;
+  });
   var ov={ar:0,arN:0,ap:0,apN:0,arNo:0,apNo:0,chqNo:0,chqOv:0,chqOvN:0};
   var addDoc=function(r,side){
     var dk=dueKeyDate(r.dueDate);
-    var bal=r.bal;
+    var bal=r.bal,isub=0;
+    if(side==='ap'){var dn0=String(r.docNo||'');if(instSub[dn0]){isub=instSub[dn0];instSub[dn0]=0;}}
     // แผนจ่ายรายใบ (PAYSEL): ใบที่ติ๊กไว้ใช้ "วันจ่ายตามแผน" แทนวันครบกำหนด (ยอดที่เหลือจากการจ่ายบางส่วนยังเป็นไปตามวันครบกำหนดเดิม)
     if(side==='ap'){
       var pkey=paySelKey(r.docNo,dk||''),pl=plan[pkey];
@@ -9089,7 +9162,7 @@ function liqForecast(d,start,headroom,arOv,apOv){
         planUsed.n++;planUsed.amt+=pl.eff;
         // ใบนอกเกณฑ์ (ก่อน 2569) ที่ผู้ใช้ตั้งแผนเอง นับเฉพาะส่วนในแผน
         if(!r.pre&&dk){var k0=di(dk);if(k0>=0&&k0<H)tot0.ap+=r.bal;}
-        bal=r.bal-pl.eff;if(bal<0.005)return;
+        bal=r.bal-pl.eff-isub;if(bal<0.005)return;
         if(r.pre)return;
         if(!dk){ov.apNo++;return;}
         var k1=di(dk);
@@ -9099,12 +9172,14 @@ function liqForecast(d,start,headroom,arOv,apOv){
         return;
       }
     }
+    if(isub){bal=r.bal-isub;}
     if(r.pre)return;
     if(!dk){ov[side+'No']++;return;}
+    if(bal<0.005)return;
     var k=di(dk);
     if(k<0){ov[side]+=bal;ov[side+'N']++;return;}
     if(k>=H)return;
-    if(side==='ap')tot0.ap+=bal;
+    if(side==='ap')tot0.ap+=r.bal;
     var b=B[Math.floor(k/7)];b[side]+=bal;b[side+'N']++;
   };
   (d.arRows2||[]).forEach(function(r){addDoc(r,'ar');});
