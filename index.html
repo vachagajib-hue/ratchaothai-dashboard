@@ -8795,16 +8795,24 @@ function adRenderTable(){
   var el=document.getElementById('adTable');if(!el)return;
   if(!AD.sel){el.innerHTML='<div class="info-box blue" style="margin:0">เลือกเจ้าหนี้จากรายการทางซ้าย (หรือพิมพ์รหัสในช่องค้นหา) เพื่อดูเอกสารค้างจ่ายแบบเดียวกับหน้าจอ Outgoing Payments ของ SAP</div>';return;}
   var rows=AD.rows.filter(function(r){return r.code===AD.sel&&adPass(r);});
-  AD.view=rows;
+  // เรียงตามสัญญา/เอกสาร (สัญญาที่มีงวดเก่าสุดขึ้นก่อน) แล้วเรียงงวดน้อย→มาก
+  var gmin={};rows.forEach(function(r){var g=r.type+'|'+r.doc;if(gmin[g]==null||(r.due||0)<gmin[g])gmin[g]=r.due||0;});
+  rows=rows.slice().sort(function(a,b){var ga=a.type+'|'+a.doc,gb=b.type+'|'+b.doc;return (gmin[ga]-gmin[gb])||(ga<gb?-1:ga>gb?1:0)||(a.instNo-b.instNo);});
+  var gcnt={},gfirst={};rows.forEach(function(r,i){var g=r.type+'|'+r.doc;gcnt[g]=(gcnt[g]||0)+1;if(gfirst[g]==null)gfirst[g]=i;});
+  AD.view=rows;AD.gfirst=gfirst;
   var nm=AD.names[AD.sel]||'';
   var h='<div style="margin-bottom:8px"><span style="font-size:12px;color:var(--muted)">Code</span> <b style="color:var(--gold2);font-size:16px">'+projEsc(AD.sel)+'</b> &nbsp; <span style="font-size:12px;color:var(--muted)">Name</span> <b style="font-size:15px">'+projEsc(nm)+'</b></div>';
   h+='<div id="adSel" style="margin-bottom:8px"></div>';
   if(!rows.length){h+='<div style="color:var(--muted);font-size:13px;padding:10px">ไม่มีรายการตามตัวกรองที่เลือก</div>';el.innerHTML=h;return;}
   var tot=0,tb=0;
+  var lastG='';
   var body=rows.slice(0,AD.lim).map(function(r,i){
-    var k=adKey(r);
-    return '<tr'+(r.days>0?' style="background:rgba(224,92,92,0.06)"':'')+'><td style="text-align:center"><input type="checkbox" onchange="adTick('+i+',this.checked)"'+(AD.chk[k]?' checked':'')+'></td>'+
-      '<td style="white-space:nowrap">'+projEsc(r.doc)+'</td><td style="white-space:nowrap">'+projEsc(r.inst)+'</td><td style="text-align:center">'+projEsc(r.type)+'</td>'+
+    var k=adKey(r),g=r.type+'|'+r.doc,hd='';
+    if(g!==lastG){lastG=g;
+      hd='<tr style="background:#1b2c42"><td style="text-align:center"><input type="checkbox" title="เลือกทุกงวดที่ถึง/เกินกำหนดของเอกสารนี้" onchange="adTickDoc(\''+projEsc(g)+'\',this.checked)"></td><td colspan="11" style="padding:7px 8px;font-size:12.5px"><b style="color:var(--gold2)">เอกสาร '+projEsc(r.doc)+'</b> <span style="color:var(--muted)">('+projEsc(r.type)+')</span> &nbsp; '+projEsc(r.rem)+' &nbsp; <span style="color:var(--muted)">'+projEsc(r.dr)+'</span> &nbsp;·&nbsp; ค้าง <b>'+gcnt[g]+'</b> งวด &nbsp;·&nbsp; ค้างทั้งใบ <b>'+fmtFull(r.dbal)+'</b></td></tr>';}
+    var first=(gfirst[g]===i);
+    return hd+'<tr'+(r.days>0?' style="background:rgba(224,92,92,0.06)"':'')+'><td style="text-align:center"><input type="checkbox" onchange="adTick('+i+',this.checked)"'+(AD.chk[k]?' checked':'')+'></td>'+
+      '<td style="white-space:nowrap">'+projEsc(r.doc)+'</td><td style="white-space:nowrap"><b>'+projEsc(r.inst)+'</b>'+(first?' <span style="font-size:10.5px;background:rgba(46,204,113,0.18);color:#5fd68a;border-radius:4px;padding:1px 5px">จ่ายก่อน</span>':'')+'<span id="adw'+i+'" style="color:#f0b429;font-size:11px"></span></td><td style="text-align:center">'+projEsc(r.type)+'</td>'+
       '<td style="white-space:nowrap">'+dueFmtKey(r.dk)+'</td><td style="white-space:nowrap">'+dueFmtKey(r.due)+'</td><td style="white-space:nowrap;font-size:12px">'+adStatus(r)+'</td>'+
       '<td style="font-size:12px;white-space:nowrap">'+projEsc(r.rem)+'</td><td style="font-size:12px;color:var(--muted);white-space:nowrap">'+projEsc(r.dr)+'</td>'+
       '<td style="text-align:right">'+fmtFull(r.total)+'</td><td style="text-align:right;font-weight:600">'+fmtFull(r.bal)+'</td><td style="text-align:right;color:var(--muted)">'+fmtFull(r.dbal)+'</td></tr>';
@@ -8821,9 +8829,23 @@ function adMore(all){AD.lim=all?1e9:AD.lim+300;adRenderTable();}
 function adRenderSel(){
   var el=document.getElementById('adSel');if(!el)return;
   var n=0,s=0;(AD.view||[]).forEach(function(r){if(AD.chk[adKey(r)]){n++;s+=r.bal;}});
+  var sk=adSkips();
   el.innerHTML='<div style="display:flex;gap:8px;flex-wrap:wrap;align-items:center;font-size:13px"><b>เลือก '+n+' รายการ รวม <span style="color:var(--gold2)">'+fmtFull(s)+'</span> บาท</b>'+
-    '<button class="hbtn" onclick="adTickDue()">เลือกที่ถึง/เกินกำหนด</button><button class="hbtn" onclick="adTickAll(true)">เลือกทั้งหมด</button><button class="hbtn" onclick="adTickAll(false)">ล้าง</button></div>';
+    '<button class="hbtn" onclick="adTickFirst()">เลือกงวดที่ต้องจ่ายก่อน (ทุกสัญญา)</button><button class="hbtn" onclick="adTickDue()">เลือกที่ถึง/เกินกำหนด</button><button class="hbtn" onclick="adTickAll(true)">เลือกทั้งหมด</button><button class="hbtn" onclick="adTickAll(false)">ล้าง</button></div>'+
+    (sk.length?'<div style="margin-top:6px;padding:6px 10px;border-radius:6px;background:rgba(240,180,41,0.12);border:1px solid rgba(240,180,41,0.5);color:#f0b429;font-size:12.5px">⚠ เลือกข้ามงวดที่เก่ากว่า '+sk.length+' รายการ — ตรวจสอบก่อนจ่าย (งวดที่ข้าม: '+sk.slice(0,6).join(', ')+(sk.length>6?' …':'')+')</div>':'');
+  (AD.view||[]).forEach(function(r,i){var w=document.getElementById('adw'+i);if(w)w.textContent=(AD.skipSet&&AD.skipSet[adKey(r)])?' ⚠ ข้ามงวดก่อนหน้า':'';});
 }
+function adSkips(){
+  var v=AD.view||[],miss={},out=[];AD.skipSet={};
+  // งวดที่ยังไม่ติ๊ก ต่อเอกสาร (เรียงน้อย→มากอยู่แล้ว) → ถ้ามีงวดหลังที่ติ๊กแต่งวดก่อนหน้ายังไม่ติ๊ก = ข้ามงวด
+  v.forEach(function(r){var g=r.type+'|'+r.doc;
+    if(!AD.chk[adKey(r)]){if(miss[g]==null)miss[g]=r.inst;}
+    else if(miss[g]!=null){AD.skipSet[adKey(r)]=1;out.push(r.doc+' ('+r.inst+') ข้าม '+miss[g]);}
+  });
+  return out;
+}
+function adTickDoc(g,c){(AD.view||[]).forEach(function(r){if(r.type+'|'+r.doc===g&&r.days>=0){if(c)AD.chk[adKey(r)]=1;else delete AD.chk[adKey(r)];}});adRenderTable();}
+function adTickFirst(){AD.chk={};var seen={};(AD.view||[]).forEach(function(r){var g=r.type+'|'+r.doc;if(!seen[g]){seen[g]=1;AD.chk[adKey(r)]=1;}});adRenderTable();}
 function adTick(i,c){var r=AD.view[i];if(!r)return;if(c)AD.chk[adKey(r)]=1;else delete AD.chk[adKey(r)];adRenderSel();}
 function adTickAll(c){(AD.view||[]).forEach(function(r){if(c)AD.chk[adKey(r)]=1;else delete AD.chk[adKey(r)];});adRenderTable();}
 function adTickDue(){AD.chk={};(AD.view||[]).forEach(function(r){if(r.days>=0)AD.chk[adKey(r)]=1;});adRenderTable();}
