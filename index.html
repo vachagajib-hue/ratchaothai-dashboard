@@ -425,6 +425,7 @@ body.viewer-mode a[href*="docs.google.com/spreadsheets"]{display:none!important;
 </div></div></div>
 
 <div class="page" id="page2">
+<div style="margin-bottom:10px;display:flex;gap:10px;align-items:center;flex-wrap:wrap"><button class="hbtn" onclick="adOpen()">&#128209; เอกสารตามเจ้าหนี้ (แบบ SAP)</button><span style="font-size:12px;color:var(--muted)">ค้นด้วยรหัสเจ้าหนี้ · ดูเป็นงวด/ประเภทเอกสารเหมือนหน้าจอ Outgoing Payments</span></div>
 <div class="kpi-row" id="kpi2"></div>
 <div class="chart-row-2">
 <div class="chart-card"><div class="chart-title">AP Aging Breakdown</div><canvas id="apAgingBar" style="max-height:120px;margin-bottom:12px"></canvas><div id="apAgingRows"></div></div>
@@ -1243,7 +1244,7 @@ async function dqBackground(force){
 // ตอนนี้แต่ละคำขอมีเวลาจำกัด — เกินเวลาจะยกเลิกแล้วลองใหม่ (retry เดิม 2 รอบ) และหน้าโหลดจะบอกว่ากำลังรอชีตไหนอยู่
 // ชีตใหญ่ให้เวลานานกว่าปกติ เพราะข้อมูลหลายหมื่นแถวอาจใช้เวลาเกิน 1 นาทีตามปกติ
 var FS_WAIT={};   // ชื่อชีต -> {t: เวลาเริ่มรอ, attempt: รอบที่}
-function fetchSheetTimeoutMs(name){return /^(Q14|Q15|Q10|Q13|Q16|Q19|Q27|BANK_STATEMENTS)/.test(String(name||''))?150000:60000;}
+function fetchSheetTimeoutMs(name){return /^(Q14|Q15|Q10|Q13|Q16|Q19|Q27|Q34|BANK_STATEMENTS)/.test(String(name||''))?150000:60000;}
 async function fetchSheet(name, _attempt){
   var attempt=_attempt||0;
   if(!attempt)DQ.inflight++;
@@ -8656,6 +8657,205 @@ function cvExportExcel(){
   XLSX.writeFile(wb,'ใบปะหน้าการจ่าย_'+CV.d1+(CV.d1!==CV.d2?'-'+CV.d2:'')+'.xlsx');
 }
 
+// ============================================================================
+// เอกสารเจ้าหนี้ตามรหัส (แบบหน้าจอ Outgoing Payments ของ SAP) — ข้อมูลชีต Q34_AP_OPEN_INSTALLMENT
+// 1 แถว = 1 งวดที่ค้างจ่าย (PU ใบกำกับซื้อ / DT ใบมัดจำ / PC ใบลดหนี้ / JE สมุดรายวัน / PS จ่ายล่วงหน้า)
+// เปิดจากปุ่มในแท็บเจ้าหนี้ หรือกดชื่อใน "Top 10 เจ้าหนี้ค้างสูงสุด" · ค้นหาด้วยรหัสได้ (ชื่อบางรายมีช่องว่างพิเศษ ค้นด้วยชื่อไม่ตรง)
+// เป็นหน้าจอดูข้อมูลเท่านั้น ไม่เขียนกลับ SAP
+// ============================================================================
+var AD_SHEET='Q34_AP_OPEN_INSTALLMENT';
+var AD_TYPES=[['PU','ใบกำกับซื้อ'],['DT','ใบมัดจำ'],['PC','ใบลดหนี้'],['JE','สมุดรายวัน'],['PS','จ่ายล่วงหน้า']];
+var AD={loaded:false,loading:false,err:'',rows:[],sel:'',q:'',types:{PU:1,DT:1,PC:1,JE:1,PS:1},dueOnly:false,chk:{},lim:300,view:[],names:{}};
+function adNum(v){if(typeof v==='number')return isFinite(v)?v:0;var n=parseFloat(String(v==null?'':v).replace(/[,\s\u00a0]/g,''));return isFinite(n)?n:0;}
+function adNorm(s){return String(s==null?'':s).replace(/[\s\u00a0\u200b]+/g,'').toLowerCase();}
+function adName(s){return String(s==null?'':s).replace(/[\u00a0\u200b]+/g,' ').replace(/\s+/g,' ').trim();}
+function adDays(dk){if(!dk)return 0;var t=projTodayKey();return Math.round((Date.UTC(Math.floor(t/10000),Math.floor(t/100)%100-1,t%100)-Date.UTC(Math.floor(dk/10000),Math.floor(dk/100)%100-1,dk%100))/86400000);}
+function adParse(res){
+  var cols=(res.cols||[]).map(adNorm);
+  var ix=function(n){return cols.indexOf(adNorm(n));};
+  var I={code:ix('Customer/Vendor Code'),name:ix('Customer/Vendor Name'),doc:ix('Document No.'),inst:ix('Installment'),instNo:ix('InstNo'),type:ix('Document Type'),date:ix('Date'),due:ix('Due Date'),dr:ix('Doc. Remarks'),rem:ix('Remarks'),total:ix('Total'),bal:ix('Balance Due'),dtot:ix('Doc Total'),dbal:ix('Doc Balance')};
+  if(I.code<0||I.doc<0||I.bal<0||I.due<0)throw new Error('ชีต Q34 หัวคอลัมน์ไม่ครบ (ต้องมี Customer/Vendor Code, Document No., Due Date, Balance Due)');
+  var g=function(r,k){return I[k]>=0?r[I[k]]:'';};
+  var out=[];
+  (res.rows||[]).forEach(function(r){
+    var code=String(g(r,'code')==null?'':g(r,'code')).trim();
+    if(!code)return;
+    var due=dueKeyDate(g(r,'due'));
+    out.push({code:code,name:adName(g(r,'name')),doc:String(g(r,'doc')==null?'':g(r,'doc')).trim(),inst:String(g(r,'inst')==null?'':g(r,'inst')).trim(),instNo:adNum(g(r,'instNo')),type:String(g(r,'type')||'').trim().toUpperCase(),
+      dk:dueKeyDate(g(r,'date')),due:due,days:adDays(due),dr:adName(g(r,'dr')),rem:adName(g(r,'rem')),total:adNum(g(r,'total')),bal:adNum(g(r,'bal')),dtot:adNum(g(r,'dtot')),dbal:adNum(g(r,'dbal'))});
+  });
+  out.sort(function(a,b){return ((a.due||0)-(b.due||0))||(a.doc<b.doc?-1:a.doc>b.doc?1:0)||(a.instNo-b.instNo);});
+  return out;
+}
+async function adLoad(force){
+  if(AD.loading)return;
+  if(AD.loaded&&!force)return;
+  AD.loading=true;AD.err='';adRenderAll();
+  try{
+    var res=await fetchSheet(AD_SHEET);
+    AD.rows=adParse(res);AD.names={};
+    AD.rows.forEach(function(r){if(r.name&&!AD.names[r.code])AD.names[r.code]=r.name;});
+    AD.loaded=true;
+  }catch(e){AD.err=String((e&&e.message)||e);AD.loaded=false;}
+  AD.loading=false;adRenderAll();
+}
+function adPass(r){
+  if(!AD.types[r.type])return false;
+  if(AD.dueOnly&&r.days<0)return false;
+  return true;
+}
+function adAggVendors(){
+  var m={},list=[];
+  AD.rows.forEach(function(r){
+    if(!adPass(r))return;
+    var v=m[r.code];if(!v){v=m[r.code]={code:r.code,name:AD.names[r.code]||r.name,n:0,bal:0,dueBal:0};list.push(v);}
+    v.n++;v.bal+=r.bal;if(r.days>=0)v.dueBal+=r.bal;
+  });
+  list.sort(function(a,b){return b.bal-a.bal;});
+  return list;
+}
+function adOpen(codeOrName){
+  var shell='<div id="adRoot"></div>';
+  openModal('📑 เอกสารเจ้าหนี้ตามรหัส (แบบหน้าจอ SAP)',shell);
+  if(codeOrName){
+    var s=String(codeOrName),nn=adNorm(s);
+    AD.sel=''; AD._want=nn;
+  }
+  AD.lim=300;
+  if(AD.loaded){adResolveWant();adRenderAll();}else{adRenderAll();adLoad(false).then(function(){adResolveWant();adRenderAll();});}
+}
+function adResolveWant(){
+  if(!AD._want)return;
+  var w=AD._want;AD._want='';
+  var hit='';
+  Object.keys(AD.names).some(function(c){if(adNorm(c)===w){hit=c;return true;}return false;});
+  if(!hit)Object.keys(AD.names).some(function(c){if(adNorm(AD.names[c])===w){hit=c;return true;}return false;});
+  if(!hit)Object.keys(AD.names).some(function(c){var nm=adNorm(AD.names[c]);if(nm&&(nm.indexOf(w)>=0||w.indexOf(nm)>=0)){hit=c;return true;}return false;});
+  if(hit){AD.sel=hit;AD.q='';}
+}
+function adShell(){
+  var root=document.getElementById('adRoot');if(!root)return false;
+  if(root.getAttribute('data-ok'))return true;
+  root.setAttribute('data-ok','1');
+  root.innerHTML='<div style="display:flex;gap:8px;flex-wrap:wrap;align-items:center;margin-bottom:10px">'+
+    '<input id="adQ" class="modal-search" style="flex:1 1 300px;margin:0" placeholder="🔍 ค้นหารหัสหรือชื่อเจ้าหนี้ (พิมพ์บางส่วนได้ เช่น 210007 หรือ ลีดเวย์)" oninput="adSetQ(this.value)" value="'+projEsc(AD.q)+'">'+
+    '<span id="adTypes" style="display:flex;gap:4px;flex-wrap:wrap"></span>'+
+    '<label style="font-size:12.5px;color:var(--muted);display:flex;gap:4px;align-items:center;cursor:pointer"><input type="checkbox" id="adDue" onchange="adSetDue(this.checked)"'+(AD.dueOnly?' checked':'')+'> เฉพาะถึง/เกินกำหนด</label>'+
+    '<button class="hbtn" onclick="adLoad(true)" title="โหลดข้อมูลใหม่จากชีต">↻</button>'+
+    '<button class="hbtn" onclick="adExcel()">📥 Excel</button><button class="hbtn" onclick="adPrint()">🖨 พิมพ์</button></div>'+
+    '<div id="adStat"></div>'+
+    '<div style="display:grid;grid-template-columns:minmax(250px,30%) minmax(0,1fr);gap:12px">'+
+      '<div id="adList" style="max-height:62vh;overflow:auto;border:1px solid var(--border);border-radius:8px"></div>'+
+      '<div id="adTable" style="min-width:0"></div></div>';
+  return true;
+}
+function adRenderAll(){
+  if(!adShell())return;
+  var st=document.getElementById('adStat'),tb=document.getElementById('adTable'),ls=document.getElementById('adList');
+  var ty=document.getElementById('adTypes');
+  if(ty)ty.innerHTML=AD_TYPES.map(function(t){var on=AD.types[t[0]];return '<button class="hbtn" style="'+(on?'background:rgba(212,168,67,0.25);border-color:var(--gold2);color:var(--gold2)':'opacity:.55')+'" onclick="adTogType(\''+t[0]+'\')" title="'+t[1]+'">'+t[0]+'</button>';}).join('');
+  if(AD.loading){st.innerHTML='<div class="info-box blue" style="margin:8px 0">⏳ กำลังโหลดชีต '+AD_SHEET+' …</div>';ls.innerHTML='';tb.innerHTML='';return;}
+  if(!AD.loaded){st.innerHTML='<div class="info-box gold" style="margin:8px 0"><div class="info-box-title">⚠ ยังไม่มีข้อมูล</div>'+(AD.err?projEsc(AD.err):'ยังไม่ได้โหลด')+'<br>ต้องมีชีต <b>'+AD_SHEET+'</b> (ผลจากคิวรี่ Q34) ใน Google Sheet <button class="hbtn" style="margin-left:6px" onclick="adLoad(true)">↻ ลองใหม่</button></div>';ls.innerHTML='';tb.innerHTML='';return;}
+  adRenderStat();adRenderList();adRenderTable();
+}
+function adRenderStat(){
+  var t=0,d=0,n=0,v={};
+  AD.rows.forEach(function(r){if(!adPass(r))return;n++;t+=r.bal;if(r.days>=0)d+=r.bal;v[r.code]=1;});
+  document.getElementById('adStat').innerHTML='<div class="modal-summary">'+mStat('ยอดค้างรวม (ตามตัวกรอง)',fmtKPI(t),'var(--red)')+mStat('ถึง/เกินกำหนดแล้ว',fmtKPI(d),'var(--gold2)')+mStat('จำนวนรายการ',n.toLocaleString('th-TH')+' งวด/รายการ','var(--blue)')+mStat('จำนวนเจ้าหนี้',Object.keys(v).length+' ราย','var(--teal)')+'</div>';
+}
+function adSetQ(v){AD.q=v;adRenderList();}
+function adSetDue(c){AD.dueOnly=!!c;AD.lim=300;adRenderAll();}
+function adTogType(t){AD.types[t]=AD.types[t]?0:1;AD.lim=300;adRenderAll();}
+function adRenderList(){
+  var q=adNorm(AD.q),list=adAggVendors();
+  if(q)list=list.filter(function(v){return adNorm(v.code).indexOf(q)>=0||adNorm(v.name).indexOf(q)>=0;});
+  var tot=list.length,show=list.slice(0,400);
+  var h=show.map(function(v){
+    var on=v.code===AD.sel;
+    return '<div data-code="'+projEsc(v.code)+'" onclick="adPick(this)" style="padding:7px 10px;border-bottom:1px solid var(--border);cursor:pointer;'+(on?'background:rgba(212,168,67,0.18)':'')+'">'+
+      '<div style="display:flex;justify-content:space-between;gap:8px"><b style="color:var(--gold2)">'+projEsc(v.code)+'</b><span style="font-weight:600;white-space:nowrap">'+fmtFull(v.bal)+'</span></div>'+
+      '<div style="font-size:12.5px;color:var(--text);overflow:hidden;text-overflow:ellipsis;white-space:nowrap" title="'+projEsc(v.name)+'">'+projEsc(v.name)+'</div>'+
+      '<div style="font-size:11.5px;color:var(--muted)">'+v.n+' รายการ'+(v.dueBal>0?' · ถึง/เกินกำหนด '+fmtFull(v.dueBal):'')+'</div></div>';
+  }).join('');
+  if(!tot)h='<div style="padding:14px;color:var(--muted);font-size:13px">ไม่พบเจ้าหนี้ที่ตรงกับ "'+projEsc(AD.q)+'"</div>';
+  if(tot>400)h+='<div style="padding:8px 10px;color:var(--muted);font-size:12px">แสดง 400 จาก '+tot+' ราย — พิมพ์ค้นหาเพื่อกรอง</div>';
+  document.getElementById('adList').innerHTML=h;
+}
+function adPick(el){AD.sel=el.getAttribute('data-code');AD.lim=300;AD.chk={};adRenderList();adRenderTable();}
+function adKey(r){return r.type+'|'+r.doc+'|'+r.instNo;}
+function adStatus(r){
+  if(r.days>0)return '<span style="color:var(--red);font-weight:600">เกิน '+r.days+' วัน</span>';
+  if(r.days===0)return '<span style="color:var(--gold2);font-weight:600">ครบกำหนดวันนี้</span>';
+  return '<span style="color:var(--muted)">อีก '+(-r.days)+' วัน</span>';
+}
+function adRenderTable(){
+  var el=document.getElementById('adTable');if(!el)return;
+  if(!AD.sel){el.innerHTML='<div class="info-box blue" style="margin:0">เลือกเจ้าหนี้จากรายการทางซ้าย (หรือพิมพ์รหัสในช่องค้นหา) เพื่อดูเอกสารค้างจ่ายแบบเดียวกับหน้าจอ Outgoing Payments ของ SAP</div>';return;}
+  var rows=AD.rows.filter(function(r){return r.code===AD.sel&&adPass(r);});
+  AD.view=rows;
+  var nm=AD.names[AD.sel]||'';
+  var h='<div style="margin-bottom:8px"><span style="font-size:12px;color:var(--muted)">Code</span> <b style="color:var(--gold2);font-size:16px">'+projEsc(AD.sel)+'</b> &nbsp; <span style="font-size:12px;color:var(--muted)">Name</span> <b style="font-size:15px">'+projEsc(nm)+'</b></div>';
+  h+='<div id="adSel" style="margin-bottom:8px"></div>';
+  if(!rows.length){h+='<div style="color:var(--muted);font-size:13px;padding:10px">ไม่มีรายการตามตัวกรองที่เลือก</div>';el.innerHTML=h;return;}
+  var tot=0,tb=0;
+  var body=rows.slice(0,AD.lim).map(function(r,i){
+    var k=adKey(r);
+    return '<tr'+(r.days>0?' style="background:rgba(224,92,92,0.06)"':'')+'><td style="text-align:center"><input type="checkbox" onchange="adTick('+i+',this.checked)"'+(AD.chk[k]?' checked':'')+'></td>'+
+      '<td style="white-space:nowrap">'+projEsc(r.doc)+'</td><td style="white-space:nowrap">'+projEsc(r.inst)+'</td><td style="text-align:center">'+projEsc(r.type)+'</td>'+
+      '<td style="white-space:nowrap">'+dueFmtKey(r.dk)+'</td><td style="white-space:nowrap">'+dueFmtKey(r.due)+'</td><td style="white-space:nowrap;font-size:12px">'+adStatus(r)+'</td>'+
+      '<td style="font-size:12px;white-space:nowrap">'+projEsc(r.rem)+'</td><td style="font-size:12px;color:var(--muted);white-space:nowrap">'+projEsc(r.dr)+'</td>'+
+      '<td style="text-align:right">'+fmtFull(r.total)+'</td><td style="text-align:right;font-weight:600">'+fmtFull(r.bal)+'</td><td style="text-align:right;color:var(--muted)">'+fmtFull(r.dbal)+'</td></tr>';
+  }).join('');
+  rows.forEach(function(r){tot+=r.total;tb+=r.bal;});
+  h+='<div style="overflow:auto;max-height:52vh;border:1px solid var(--border);border-radius:8px"><table style="min-width:980px"><thead style="position:sticky;top:0;background:#152233;z-index:1"><tr>'+
+    '<th style="width:34px;text-align:center"><input type="checkbox" onchange="adTickAll(this.checked)" title="เลือกทั้งหมดตามตัวกรอง"></th><th>Document No.</th><th>Installment</th><th style="text-align:center">Type</th><th>Date</th><th>Due Date</th><th>สถานะ</th><th>Doc. Remarks</th><th title="เลขอ้างอิงเจ้าหนี้ (NumAtCard)">เลขอ้างอิง</th><th style="text-align:right">Total</th><th style="text-align:right">Balance Due</th><th style="text-align:right" title="ยอดค้างของทั้งเอกสาร">ค้างทั้งใบ</th></tr></thead><tbody>'+body+
+    '<tr style="font-weight:700;background:rgba(255,255,255,0.05)"><td colspan="9" style="text-align:right">รวม '+rows.length.toLocaleString('th-TH')+' รายการ</td><td style="text-align:right">'+fmtFull(tot)+'</td><td style="text-align:right">'+fmtFull(tb)+'</td><td></td></tr></tbody></table></div>';
+  if(rows.length>AD.lim)h+='<div style="margin-top:8px;font-size:12.5px;color:var(--muted)">แสดง '+AD.lim+' จาก '+rows.length.toLocaleString('th-TH')+' รายการ <button class="hbtn" onclick="adMore()">แสดงเพิ่ม 300</button> <button class="hbtn" onclick="adMore(1)">แสดงทั้งหมด</button></div>';
+  el.innerHTML=h;
+  adRenderSel();
+}
+function adMore(all){AD.lim=all?1e9:AD.lim+300;adRenderTable();}
+function adRenderSel(){
+  var el=document.getElementById('adSel');if(!el)return;
+  var n=0,s=0;(AD.view||[]).forEach(function(r){if(AD.chk[adKey(r)]){n++;s+=r.bal;}});
+  el.innerHTML='<div style="display:flex;gap:8px;flex-wrap:wrap;align-items:center;font-size:13px"><b>เลือก '+n+' รายการ รวม <span style="color:var(--gold2)">'+fmtFull(s)+'</span> บาท</b>'+
+    '<button class="hbtn" onclick="adTickDue()">เลือกที่ถึง/เกินกำหนด</button><button class="hbtn" onclick="adTickAll(true)">เลือกทั้งหมด</button><button class="hbtn" onclick="adTickAll(false)">ล้าง</button></div>';
+}
+function adTick(i,c){var r=AD.view[i];if(!r)return;if(c)AD.chk[adKey(r)]=1;else delete AD.chk[adKey(r)];adRenderSel();}
+function adTickAll(c){(AD.view||[]).forEach(function(r){if(c)AD.chk[adKey(r)]=1;else delete AD.chk[adKey(r)];});adRenderTable();}
+function adTickDue(){AD.chk={};(AD.view||[]).forEach(function(r){if(r.days>=0)AD.chk[adKey(r)]=1;});adRenderTable();}
+// รายการที่ใช้พิมพ์/ส่งออก: ถ้าติ๊กไว้ใช้เฉพาะที่ติ๊ก ไม่งั้นใช้ทั้งหมดของเจ้าหนี้ที่เลือกตามตัวกรอง
+function adOutRows(){
+  var v=AD.view||[],c=v.filter(function(r){return AD.chk[adKey(r)];});
+  return {rows:c.length?c:v,picked:c.length>0};
+}
+function adExcel(){
+  if(!AD.sel){alert('เลือกเจ้าหนี้ก่อน');return;}
+  var o=adOutRows();if(!o.rows.length){alert('ไม่มีรายการให้ส่งออก');return;}
+  var nm=AD.names[AD.sel]||'';
+  var a=[['บริษัท รถเจาะไทย จำกัด'],['เอกสารเจ้าหนี้ค้างจ่าย (แบบหน้าจอ SAP)'],['รหัส '+AD.sel+' — '+nm],['พิมพ์เมื่อ '+cvNowBE()+(o.picked?' · เฉพาะรายการที่เลือก':' · ทั้งหมดตามตัวกรอง')],[],
+    ['Document No.','Installment','Type','Date','Due Date','สถานะ','Doc. Remarks','เลขอ้างอิง','Total','Balance Due','ค้างทั้งใบ']];
+  var t=0,b=0;
+  o.rows.forEach(function(r){t+=r.total;b+=r.bal;a.push([r.doc,r.inst,r.type,dueFmtKey(r.dk),dueFmtKey(r.due),r.days>0?'เกิน '+r.days+' วัน':r.days===0?'ครบกำหนดวันนี้':'อีก '+(-r.days)+' วัน',r.rem,r.dr,r.total,r.bal,r.dbal]);});
+  a.push(['','','','','','','','รวม '+o.rows.length+' รายการ',t,b,'']);
+  var ws=XLSX.utils.aoa_to_sheet(a);ws['!cols']=[16,12,7,12,12,16,18,40,16,16,16].map(function(x){return {wch:x};});
+  Object.keys(ws).forEach(function(k){if(k[0]==='!')return;var c=ws[k];if(c.t==='n')c.z='#,##0.00';});
+  var wb=XLSX.utils.book_new();XLSX.utils.book_append_sheet(wb,ws,'เอกสารค้างจ่าย');
+  XLSX.writeFile(wb,'เอกสารเจ้าหนี้_'+AD.sel+'.xlsx');
+}
+function adPrint(){
+  if(!AD.sel){alert('เลือกเจ้าหนี้ก่อน');return;}
+  var o=adOutRows();if(!o.rows.length){alert('ไม่มีรายการให้พิมพ์');return;}
+  var nm=AD.names[AD.sel]||'',t=0,b=0;
+  var body=o.rows.map(function(r,i){t+=r.total;b+=r.bal;
+    return '<tr><td class="c">'+(i+1)+'</td><td style="white-space:nowrap">'+projEsc(r.doc)+'</td><td>'+projEsc(r.inst)+'</td><td class="c">'+projEsc(r.type)+'</td><td>'+dueFmtKey(r.due)+'</td><td>'+projEsc(r.rem)+'</td><td>'+projEsc(r.dr)+'</td><td class="r">'+fmtFull(r.total)+'</td><td class="r">'+fmtFull(r.bal)+'</td></tr>';}).join('');
+  body+='<tr class="sum"><td colspan="7" class="r">รวม '+o.rows.length+' รายการ</td><td class="r">'+fmtFull(t)+'</td><td class="r">'+fmtFull(b)+'</td></tr>';
+  document.getElementById('printArea').innerHTML=CV_CSS+'<div class="cv"><div class="cv-page">'+cvHead('เอกสารเจ้าหนี้ค้างจ่าย','พิมพ์เมื่อ '+cvNowBE()+(o.picked?' · เฉพาะรายการที่เลือก':''))+
+    '<div class="cv-box"><div><b>เจ้าหนี้:</b> '+projEsc(AD.sel)+' — '+projEsc(nm)+'</div></div>'+
+    '<table><thead><tr><th class="c" style="width:4%">ลำดับ</th><th style="width:11%">เลขที่เอกสาร</th><th style="width:7%">งวด</th><th class="c" style="width:5%">ประเภท</th><th style="width:9%">ครบกำหนด</th><th>Doc. Remarks</th><th style="width:13%">เลขอ้างอิง</th><th class="r" style="width:11%">ยอดงวด</th><th class="r" style="width:11%">ยอดค้าง</th></tr></thead><tbody>'+body+'</tbody></table>'+cvSig()+'</div></div>';
+  prPrint({orient:'landscape',fixedLayout:true,scale:1});
+}
+
 // ---------- หน้าจอแผนรายวัน / ใบเสนออนุมัติ ----------
 function payRunOpen(dk){
   paySelLoad();
@@ -9268,7 +9468,7 @@ function renderDashboard(d,opts){
   makeChart('apAgingBar',{type:'bar',data:{labels:['0-30','31-60','>60'],datasets:[{data:[d.p30,d.p60,d.p60p].map(function(v){return +fmtM(v);}),backgroundColor:['#4CAF7D','#D4A843','#E05C5C'],borderRadius:4}]},options:{plugins:{legend:{display:false}},scales:{x:{grid:{color:gc},ticks:{color:'#8FA3B8'}},y:{grid:{color:gc},ticks:{color:'#8FA3B8',callback:function(v){return v+'M';}},afterDataLimits:function(a){a.max=a.max*1.18;}}}},plugins:[barLblPlugin]});
   var apTot=d.pt;
   document.getElementById('apAgingRows').innerHTML=[{l:'0\u201330 \u0e27\u0e31\u0e19',v:d.p30,c:'#4CAF7D'},{l:'31\u201360 \u0e27\u0e31\u0e19',v:d.p60,c:'#D4A843'},{l:'>60 \u0e27\u0e31\u0e19',v:d.p60p,c:'#E05C5C'}].map(function(x){var p=apTot>0?(x.v/apTot*100).toFixed(1):0;return'<div class="aging-item"><div class="aging-label">'+x.l+'</div><div class="aging-bar-wrap"><div class="aging-fill" style="width:'+Math.min(p,100)+'%;background:'+x.c+'"></div></div><div class="aging-amt" style="color:'+x.c+'">'+fmtKPI(x.v)+'</div><div class="aging-pct">'+p+'%</div></div>';}).join('');
-  document.getElementById('apTbody').innerHTML=d.topAP.map(function(pair,i){var cls=i<3?'red':i<6?'gold':'teal';return'<tr><td class="rank">'+(i+1)+'</td><td>'+pair[0]+'</td><td class="right '+cls+'">'+fmtFull(pair[1])+'</td></tr>';}).join('');
+  document.getElementById('apTbody').innerHTML=d.topAP.map(function(pair,i){var cls=i<3?'red':i<6?'gold':'teal';return'<tr><td class="rank">'+(i+1)+'</td><td style="cursor:pointer;text-decoration:underline dotted" title="ดูเอกสารค้างจ่ายรายงวด" onclick="adOpen(this.textContent)">'+pair[0]+'</td><td class="right '+cls+'">'+fmtFull(pair[1])+'</td></tr>';}).join('');
 
   var topE=d.topExp.slice(0,10);
   document.getElementById('kpi3').innerHTML=
